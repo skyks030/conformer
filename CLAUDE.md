@@ -6,8 +6,9 @@ DaVinci-Resolve-Studio-Plugin (Lua + UIManager). Kommunikation mit dem Nutzer au
 - Launcher `src/Conformer.lua` möglichst nicht ändern (wird nur per Update ersetzt).
 - Benutzerdaten nur über `lib/storage.lua` → `~/Library/Application Support/Conformer/userdata/`. Nie aus Update-/Install-Code anfassen.
 - Dev-Loop: `make dev` einmalig, danach lädt das offene Plugin-Fenster Änderungen automatisch neu.
-- Vor jedem Abschluss: `scripts/test.sh --quick`; vor Build/Release läuft automatisch `scripts/test.sh --all` (Resolve muss laufen, externes Scripting = Lokal).
-- Neue Funktionen bekommen Tests: Logik → `tests/unit/`, Install/Update → `tests/integration/`, echtes Resolve/Fenster → `tests/resolve/` (über `ctx.test_hook`).
+- Tests schlank halten: kleine Änderungen nur `scripts/test.sh --quick` (Sekunden). Den vollen Lauf (inkl. Resolve-E2E) nur nach großen Umbauten bzw. vor Build/Release. Das Resolve-Testprojekt „Conformer Testprojekt“ bleibt danach geöffnet.
+- Neue Logik bekommt schnelle Unit-Tests (`tests/unit/`). Keine neuen schweren Testsuiten ohne Auftrag.
+- Conform-Kern: `src/app/lib/conform/` (session → calibration/job → render + engine/ffmpeg). ffmpeg ist Voraussetzung (Homebrew).
 - Lua-Tests laufen mit fuscript: `/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fuscript`.
 - Release: CHANGELOG-Abschnitt `## [x.y.z]` anlegen, dann `make release V=x.y.z NOTES="…"`.
 - Offizielle API-Doku: `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/README.txt`.

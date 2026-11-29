@@ -55,14 +55,15 @@ local function sandboxed(file)
   local chunk = assert(loadfile(file)); setfenv(chunk, env)
   return chunk, leaks
 end
-for _, name in ipairs({ "config", "lib/util", "lib/storage", "lib/updater", "lib/tracks", "ui/main_window" }) do
+for _, name in ipairs({ "config", "lib/util", "lib/storage", "lib/updater", "ui/main_window",
+                         "lib/conform/timecode", "lib/conform/calibrate", "lib/conform/engine", "lib/conform/reference",
+                         "lib/conform/render", "lib/conform/calibration", "lib/conform/job", "lib/conform/session" }) do
   T.it(name .. ".lua setzt keine Globals", function()
     local chunk, leaks = sandboxed(T.APP .. "/" .. name .. ".lua")
     local M = chunk()
     local tmp = T.tmpdir("glob")
     local ctx = { root = tmp, app = T.APP }
     if name == "lib/util" then M.init(ctx); M.q("x"); M.serialize({ a = { 1 } }); M.compare_versions("1", "2") end
-    if name == "lib/tracks" then M.snapshot(nil) end
     T.sh("rm -rf " .. T.q(tmp))
     T.eq(#leaks, 0, "Globals: " .. table.concat(leaks, ", "))
   end)

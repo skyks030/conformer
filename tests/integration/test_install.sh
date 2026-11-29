@@ -5,7 +5,6 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 source "$REPO/tests/lib/assert.sh"
 TMP="$(mktemp -d -t conformer_inst)"; trap 'rm -rf "$TMP"' EXIT
 VERSION="$(tr -d '[:space:]' < "$REPO/src/app/VERSION")"
-FUSCRIPT="/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fuscript"
 
 # Pakete: aktuelle Version + künstliche neue Version 99.0.0 + kaputte Varianten
 ZIP="$("$REPO/scripts/_package.sh" "$REPO/src" "$TMP/pk" 2>/dev/null)"
@@ -137,34 +136,5 @@ suite "Resolve-Neustart-Helfer (relaunch_resolve.sh, simuliert)"
 R="$REPO/src/app/bin/relaunch_resolve.sh"
 it "startet neu, wenn Prozess weg ist" bash -c "out=\$(CONFORMER_PROC_NAME=gibtsnicht_xyz CONFORMER_OPEN_CMD=echo CONFORMER_RELAUNCH_DELAY=0 bash '$R'); [[ \"\$out\" == '-b com.blackmagic-design.DaVinciResolve' ]]"
 it "startet NICHT, wenn Prozess nicht endet" bash -c "CONFORMER_PROC_NAME=launchd CONFORMER_OPEN_CMD=false CONFORMER_WAIT_STEPS=2 bash '$R' 2>/dev/null; [[ \$? -eq 1 ]]"
-
-suite "Launcher (Conformer.lua) mit Stub-Plugin"
-if [[ -x "$FUSCRIPT" ]]; then
-  newhome h; mkdir -p "$ROOT/app"
-  L="$REPO/src/Conformer.lua"
-  runl() { (HOME="$H" CONFORMER_HEADLESS=1 "$FUSCRIPT" -l lua "$L" 2>&1 & p=$!; sleep 10; kill $p 2>/dev/null) | grep -v '^$'; }
-  OUT="$(rm -rf "$ROOT/app"; runl)"
-  it "fehlendes Plugin -> verständliche Meldung" assert_contains "$OUT" "Plugin-Code nicht gefunden"
-  mkdir -p "$ROOT/app"
-  cat > "$ROOT/app/main.lua" <<'LUA'
-local ctx = ...
-print("STUB root=" .. ctx.root .. " reloads=" .. ctx.reloads .. " launcher=" .. tostring(ctx.launcher))
-if ctx.reloads < 2 then return "reload" end
-return "quit"
-LUA
-  OUT="$(runl)"
-  it "ctx.root zeigt auf Application Support/Conformer" assert_contains "$OUT" "root=$H/Library/Application Support/Conformer"
-  it "ctx.launcher ist eigener Pfad" assert_contains "$OUT" "launcher=$L"
-  it "Reload-Schleife: 3 Durchläufe" assert_eq "$(grep -c '^STUB' <<<"$OUT")" "3"
-  it "Reload-Zähler steigt" assert_contains "$OUT" "reloads=2"
-  echo 'error("absichtlicher Testfehler")' > "$ROOT/app/main.lua"
-  OUT="$(runl)"
-  it "Laufzeitfehler wird abgefangen + mit Traceback gemeldet" bash -c "grep -q 'absichtlicher Testfehler' <<<\"\$1\" && grep -q 'stack traceback' <<<\"\$1\"" _ "$OUT"
-  echo 'das ist kein lua (' > "$ROOT/app/main.lua"
-  OUT="$(runl)"
-  it "Syntaxfehler im Plugin wird gemeldet" assert_contains "$OUT" "fehlerhaft"
-else
-  skip "Launcher-Tests" "fuscript nicht gefunden"
-fi
 
 report

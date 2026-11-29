@@ -15,7 +15,7 @@ it "ZIP kleiner als 2 MB" bash -c "[[ \$(stat -f%z '$ZIP') -lt 2097152 ]]"
 suite "Paketinhalt"
 LIST="$(unzip -Z1 "$ZIP" | grep -v '/$' | sort)"
 for f in Conformer.lua "Install Conformer.command" app/main.lua app/VERSION app/config.lua \
-         app/lib/util.lua app/lib/storage.lua app/lib/updater.lua app/lib/tracks.lua \
+         app/lib/util.lua app/lib/storage.lua app/lib/updater.lua app/lib/conform/engine.lua \
          app/ui/main_window.lua app/bin/update.sh app/bin/relaunch_resolve.sh; do
   it "enthält $f" bash -c "grep -qxF '$f' <<<\"\$1\"" _ "$LIST"
 done
