@@ -43,6 +43,8 @@ function M.run(ctx)
   local settings = storage.load("settings", {})
   local saved_results = storage.load("results", {})       -- [timeline_id] = { ranges, level, date }
   settings.sensitivity = settings.sensitivity or 5
+  settings.workers = settings.workers or 1          -- parallele Operationen (Standard: 1)
+  settings.mode = settings.mode or "shots"
 
   local title = "Conformer v" .. ctx.version .. (ctx.dev and "  [DEV]" or "")
   local geo = settings.geometry or { 200, 160, 620, 640 }
@@ -75,7 +77,7 @@ function M.run(ctx)
     ui:Label{ ID = "RefInfo", Text = "", WordWrap = true, Weight = 0, StyleSheet = "QLabel { color: #aaa; }" },
     ui:HGroup{ Weight = 0,
       ui:Button{ ID = "Calibrate", Text = "Calibrate Difference", Weight = 0,
-                 ToolTip = "Playhead an eine Stelle setzen, an der Timeline und Offline-Referenz in der nächsten Sekunde identisch sind" },
+                 ToolTip = "Playhead an eine Stelle setzen, an der Timeline und Offline-Referenz in den nächsten 16 Frames identisch sind" },
       ui:Label{ ID = "CalibInfo", Text = "", WordWrap = true, Weight = 1 },
     },
     ui:HGroup{ Weight = 0,
@@ -84,6 +86,15 @@ function M.run(ctx)
                  Weight = 1, Events = { ValueChanged = true } },
       ui:Label{ ID = "SensText", Text = "", Weight = 0, MinimumSize = { 70, 0 } },
     },
+    ui:HGroup{ Weight = 0,
+      ui:Label{ Text = "Prüfen:", Weight = 0 },
+      ui:ComboBox{ ID = "Mode", Weight = 1 },
+      ui:Label{ Text = "Parallele Operationen:", Weight = 0 },
+      ui:SpinBox{ ID = "Workers", Minimum = 1, Maximum = 16, Value = settings.workers, Weight = 0,
+                  Events = { ValueChanged = true },
+                  ToolTip = "Wie viele Frames die GPU-Engine gleichzeitig berechnet. Das Holen der Viewer-Bilder aus Resolve bleibt seriell." },
+    },
+    ui:Label{ ID = "PlanInfo", Text = "", Weight = 0, StyleSheet = "QLabel { color: #aaa; }" },
     ui:HGroup{ Weight = 0,
       ui:Button{ ID = "Start", Text = "Start Comparison", Weight = 1 },
       ui:Button{ ID = "Cancel", Text = "Cancel", Weight = 0, Enabled = false },
@@ -108,6 +119,10 @@ function M.run(ctx)
   tree:SetHeaderItem(hdr)
   tree.ColumnCount = 5
   tree.ColumnWidth[0] = 40; tree.ColumnWidth[1] = 110; tree.ColumnWidth[2] = 110; tree.ColumnWidth[3] = 70
+
+  items.Mode:AddItem("Shots – Anfang, Mitte, Ende je Shot (empfohlen)")
+  items.Mode:AddItem("Jeder Frame")
+  items.Mode.CurrentIndex = settings.mode == "all" and 1 or 0
 
   local state = {
     result = "quit", ticks = 0, update_info = nil, dev_sig = nil, pending_reload = false,
@@ -152,6 +167,8 @@ function M.run(ctx)
     items.Cancel.Enabled = b
     items.RefCombo.Enabled = not b
     items.RefReload.Enabled = not b
+    items.Mode.Enabled = not b
+    items.Workers.Enabled = not b
     items.Markers.Enabled = not b and #state.ranges > 0
   end
 
@@ -205,8 +222,18 @@ function M.run(ctx)
     end
   end
 
+  -- Schätzung vor dem Start (gemessen ≈ 0,5 s pro Viewer-Bild)
+  local function update_plan_info()
+    if session:blocker() then items.PlanInfo.Text = "" return end
+    local ok, plan = pcall(session.plan, session, settings.mode)
+    if not ok then items.PlanInfo.Text = "Prüfplan nicht ermittelbar: " .. tostring(plan) return end
+    state.plan_preview = plan
+    items.PlanInfo.Text = string.format("%s Frames werden geprüft (%s Shots) · geschätzt ca. %s",
+      fmt_int(#plan.frames), fmt_int(#plan.segments), tc.duration(#plan.frames * 0.55))
+  end
+
   local function full_refresh()
-    update_context(); update_reference_view(); update_calib_info()
+    update_context(); update_reference_view(); update_calib_info(); update_plan_info()
     local saved = session.timeline_id and saved_results[session.timeline_id]
     if saved then
       show_ranges(saved.ranges, string.format("%d Abweichung(en) aus dem letzten Lauf (%s)", #(saved.ranges or {}), saved.date or "?"))
@@ -237,7 +264,7 @@ function M.run(ctx)
 
   local function close(result)
     stop_all()
-    state.result = result
+    state.result, state.result_set = result, true
     local g = { win:Pos()[1], win:Pos()[2], win:Size()[1], win:Size()[2] }
     if g[3] and g[3] > 0 then settings.geometry = g end
     storage.save("settings", settings)
@@ -250,7 +277,7 @@ function M.run(ctx)
     local cand = session.candidates and session.candidates[items.RefCombo.CurrentIndex + 1]
     if cand and cand ~= session.ref then
       session:select(cand, true)
-      update_reference_view(); update_calib_info(); update_controls()
+      update_reference_view(); update_calib_info(); update_plan_info(); update_controls()
       set_status(session:blocker() or "Referenz gewählt: " .. cand.name)
     end
   end
@@ -271,14 +298,14 @@ function M.run(ctx)
     if not cal then set_status("Kalibrierung nicht möglich: " .. tostring(err)) return end
     state.calibration = cal
     set_bar(0, "Kalibriere bei " .. session:frame_tc(frame) .. " …")
-    items.BarInfo.Text = "Resolve rendert 24 Frames ab dem Playhead"
+    items.BarInfo.Text = "16 Viewer-Bilder ab dem Playhead werden geholt, danach rechnet die GPU-Engine"
     set_status("Kalibrierung läuft …")
     update_controls()
   end
 
   local function tick_calibration()
     local res = state.calibration:tick()
-    if not res then set_bar(0.5, "Kalibriere …") return end
+    if not res then set_bar(state.calibration:fraction(), "Kalibriere …") return end
     state.calibration = nil
     if res.ok then
       session.calib = session:load_calibration() or res.meta
@@ -301,15 +328,15 @@ function M.run(ctx)
     if busy() or not session.calib then return end
     local env = session:env()
     env.sensitivity = Session.SENSITIVITY[settings.sensitivity] or 1
-    env.workers = config.workers
-    env.chunk_frames = config.chunk_frames
-    local job, err = session.Job.start(env, session.calib)
+    env.workers = settings.workers
+    local plan = session:plan(settings.mode)
+    local job, err = session.Job.start(env, session.calib, plan)
     if not job then set_status("Start nicht möglich: " .. tostring(err)) return end
     state.job, state.last_job = job, nil
     show_ranges({}, "")
     set_bar(0, "Starte …")
-    set_status(string.format("Vergleiche %s Frames mit %d parallelen Prüfprozessen …", fmt_int(job.total), job.workers))
-    util.log("Vergleich gestartet:", job.total, "Frames,", job.workers, "Worker")
+    set_status(string.format("Prüfe %s Frames aus dem Viewer · %d parallele Operation(en) auf der GPU", fmt_int(job.total), job.workers))
+    util.log("Vergleich gestartet:", job.total, "Frames,", #plan.segments, "Shots, Modus", plan.mode, ",", job.workers, "Operationen")
     update_controls()
   end
 
@@ -320,7 +347,7 @@ function M.run(ctx)
     elseif state.job then
       state.job:cancel(); state.job = nil
       set_bar(0, "Abgebrochen")
-      items.BarInfo.Text = "Alle temporären Dateien wurden gelöscht, Render-Einstellungen wiederhergestellt."
+      items.BarInfo.Text = "Alle temporären Bilder wurden gelöscht, Playhead zurückgesetzt."
       util.log("Vergleich abgebrochen")
     end
     set_status("Abgebrochen.")
@@ -355,8 +382,9 @@ function M.run(ctx)
     local eta = p.eta and ("Rest ca. " .. tc.duration(p.eta)) or "Restzeit wird ermittelt …"
     set_bar(p.fraction, string.format("%s / %s Frames · %d %% · %s", fmt_int(p.compared), fmt_int(p.total),
       math.floor(p.fraction * 100), eta))
-    items.BarInfo.Text = string.format("Resolve rendert: %d %% · aktive Prüfprozesse: %d · bisher %s abweichende Frames · vergangen %s",
-      math.floor(p.render_percent), p.running, fmt_int(p.mismatches), tc.duration(p.elapsed))
+    items.BarInfo.Text = string.format("Shot %s / %s · aktuell %s · bisher %s auffällige Frames · vergangen %s",
+      fmt_int(p.segment or 0), fmt_int(p.segments), p.current and session:frame_tc(p.current) or "–",
+      fmt_int(p.mismatches), tc.duration(p.elapsed))
   end
 
   ---------------------------------------------------------------- Ergebnisse
@@ -381,6 +409,17 @@ function M.run(ctx)
   end
   function win.On.ClearMarkers.Clicked()
     set_status(session:remove_markers() .. " Conformer-Marker entfernt.")
+  end
+
+  function win.On.Mode.CurrentIndexChanged()
+    settings.mode = items.Mode.CurrentIndex == 1 and "all" or "shots"
+    storage.save("settings", settings)
+    update_plan_info()
+  end
+
+  function win.On.Workers.ValueChanged()
+    settings.workers = math.max(1, math.floor(items.Workers.Value))
+    storage.save("settings", settings)
   end
 
   function win.On.Sens.ValueChanged()
@@ -453,7 +492,22 @@ function M.run(ctx)
   -- Ein Timer für alles: Timeline beobachten, Kalibrierung/Vergleich vorantreiben,
   -- Update-Ergebnis, Dev-Hot-Reload. Nichts davon blockiert Resolve.
   local timer = ui:Timer{ ID = "ConformerTick", Interval = config.poll_interval }
+  -- Während eines Laufs: Timer anhalten, arbeiten, neu starten. So bleibt nach
+  -- jedem Viewer-Bild ein festes Zeitfenster, in dem Klicks (Cancel!) und
+  -- Fensterbewegungen verarbeitet werden – der Timer kann sie nie verdrängen.
+  local BUSY_GAP = 120
+  local tick
   function disp.On.Timeout()
+    local was_busy = busy()
+    if was_busy then timer:Stop() end
+    tick()
+    local want = busy() and BUSY_GAP or config.poll_interval
+    if state.interval ~= want then state.interval = want; timer.Interval = want end
+    if state.result_set then return end
+    if was_busy or busy() then timer:Start() end
+  end
+
+  tick = function()
     state.ticks = state.ticks + 1
 
     if state.calibration then
@@ -464,7 +518,6 @@ function M.run(ctx)
       if not ok then stop_all(); set_status("Fehler: " .. tostring(err)); update_controls() end
     else
       poll_resolve()
-      session:housekeeping(state.ticks % 20 == 0)
     end
 
     local info = updater.poll()

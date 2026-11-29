@@ -8,7 +8,11 @@ der Timeline wird per Difference mit dem Frame gleichen Timecodes der Referenz v
 als rote Marker in der Timeline.
 
 Ablauf: Plugin öffnen → Referenz prüfen → Playhead an eine identische Stelle → **Calibrate Difference**
-→ **Start Comparison**. Benötigt ffmpeg (`brew install ffmpeg`).
+→ Prüfmodus (Shots / Jeder Frame) und parallele Operationen wählen → **Start Comparison**.
+
+Es wird nichts gerendert: Conformer holt jedes zu prüfende Bild direkt aus dem Viewer (≈ 0,5 s pro Bild)
+und vergleicht es in einer GPU-Engine (Rust, `engine/`) mit der Referenz. Benötigt ffmpeg
+(`brew install ffmpeg`) für die Referenz; zum Bauen der Engine Rust (`brew install rust`, dann `make engine`).
 
 > Benötigt **DaVinci Resolve Studio**. Seit Resolve 19.1 funktionieren Skript-Fenster in der Free-Version
 > nicht mehr. Hintergründe stehen in [docs/RESEARCH.md](docs/RESEARCH.md).
@@ -50,7 +54,9 @@ echten Resolve. Dieser legt das Projekt **„Conformer Testprojekt“** an (Test
 src/Conformer.lua          Launcher (liegt in Resolve: Fusion/Scripts/Edit/)
 src/app/                   Plugin-Code (→ ~/Library/Application Support/Conformer/app/)
   main.lua, config.lua, VERSION
-  lib/  util, storage, updater, conform/ (session, calibration, job, render, engine, reference, timecode)
+  lib/  util, storage, updater, conform/ (session, calibration, job, viewer, sampler, engine, reference, timecode)
+  bin/conformer-engine     GPU-Engine (gebaut aus engine/, nicht im Git)
+engine/                    Rust-Quellcode der GPU-Engine (wgpu-Compute-Shader in src/shaders/)
   ui/   main_window
   bin/  update.sh, relaunch_resolve.sh
 scripts/                   Dev-, Build-, Install- und Release-Pipeline

@@ -7,6 +7,9 @@ PSRC="${1:-$SRC}"
 OUT="${2:-$DIST}"
 PVERSION="$(tr -d '[:space:]' < "$PSRC/app/VERSION")"
 
+# GPU-Engine muss im Paket liegen
+[[ -x "$PSRC/app/bin/conformer-engine" ]] || "$REPO/scripts/build-engine.sh" >&2
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT" "$STAGE/pkg"

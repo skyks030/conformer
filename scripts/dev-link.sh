@@ -13,6 +13,7 @@ rm -f "$APP_DIR"
 ln -s "$SRC/app" "$APP_DIR"
 chmod +x "$SRC/app/bin/"*.sh
 install_launcher
+"$REPO/scripts/build-engine.sh" --if-missing
 
 c_ok "Dev-Modus aktiv: $APP_DIR -> $SRC/app"
 c_ok "Launcher: $LAUNCHER"

@@ -1,17 +1,12 @@
--- "Calibrate Difference": misst an einer passenden Stelle, wie groß die
--- Unterschiede zwischen Timeline und Offline-Referenz bei einem perfekten
--- Match sind (Farbe/Gamma, Burn-ins, Kompression). Ergebnis:
---   calib.cube  – Helligkeitsabgleich Timeline -> Referenz
---   floor.pgm   – Grundrauschen je Bildblock (wird später abgezogen)
---   meta.lua    – Schwellwerte und Infos
--- Ablauf: 24 Frames ab Playhead rendern (Resolve) -> 12 Frames bilden das
--- Grundrauschen, 12 weitere prüfen es und bestimmen die Schwellwerte.
+-- "Calibrate Difference": Ab dem Playhead werden 16 Viewer-Bilder geholt
+-- (Timeline und Offline-Referenz müssen dort identisch sein). Die GPU-Engine
+-- berechnet daraus Helligkeitsabgleich (lut.txt), Grundrauschen je Bildblock
+-- (floor.txt) und Schwellwerte. 8 Frames bilden das Grundrauschen, 8 prüfen es.
 local M = {}
 M.__index = M
 
-M.FRAMES = 24
-M.FLOOR_FRAMES = 12
-M.FLOOR_MARGIN = 4
+M.FRAMES = 16
+M.FLOOR_FRAMES = 8
 
 function M.store_dir(env) return env.userdata .. "/calibration/" .. env.timeline_id end
 
@@ -19,115 +14,81 @@ function M.load(env)
   local dir = M.store_dir(env)
   local meta = env.util.deserialize(env.util.read(dir .. "/meta.lua"))
   if not meta then return nil end
-  if not (env.util.exists(dir .. "/calib.cube") and env.util.exists(dir .. "/floor.pgm")) then return nil end
+  if not (env.util.exists(dir .. "/lut.txt") and env.util.exists(dir .. "/floor.txt")) then return nil end
   meta.dir = dir
   return meta
 end
 
-function M.forget(env)
-  os.execute("rm -rf " .. env.util.q(M.store_dir(env)))
-end
-
--- env: { resolve, project, timeline, timeline_id, ref, ffmpeg, util, cache, userdata, Render, engine, calibrate, tc, fps, width, height }
+-- env: siehe session:env()
 function M.start(env, frame)
-  local self = setmetatable({ env = env, frame = frame, state = "rendering" }, M)
-  local ref = env.ref
   local last = frame + M.FRAMES - 1
   if frame < env.range_first or last > env.range_last then
-    return nil, "An dieser Position fehlen Timeline- oder Referenz-Frames (die nächste Sekunde muss in beiden vorhanden sein)."
+    return nil, "An dieser Position fehlen Timeline- oder Referenz-Frames (die nächsten 16 Frames müssen in beiden vorhanden sein)."
   end
+  local self = setmetatable({ env = env, frame = frame, state = "grabbing" }, M)
   self.work = string.format("%s/calib-%d-%d", env.cache, os.time(), math.random(1000, 9999))
-  env.util.mkdirp(self.work .. "/frames")
-  self.ref_idx = frame - ref.start
-  local r, err = env.Render.start({ resolve = env.resolve, project = env.project, timeline = env.timeline,
-    dir = self.work .. "/frames", first = frame, last = last, width = env.width, height = env.height })
-  if not r then self:cleanup() return nil, err end
-  self.render = r
+  env.util.mkdirp(self.work)
+  self.grabber = env.Grabber.start({ resolve = env.resolve, project = env.project, timeline = env.timeline,
+    dir = self.work, first = frame, last = last, fps = env.fps, drop = env.drop, tc = env.tc })
   return self
 end
 
 function M:cleanup()
-  if self.render then self.render:cleanup({ self.work }); self.render = nil
+  if self.pid then os.execute("kill " .. self.pid .. " 2>/dev/null") end
+  if self.grabber then self.grabber:cleanup({ self.work }); self.grabber = nil
   elseif self.work then os.execute("rm -rf " .. self.env.util.q(self.work)) end
   self.work = nil
 end
 
-function M:cancel()
-  self:cleanup()
-  self.state = "cancelled"
+function M:cancel() self:cleanup(); self.state = "cancelled" end
+
+-- Fortschritt 0..1 für die Anzeige
+function M:fraction()
+  if self.state == "grabbing" and self.grabber then return (self.grabber.i - 1) / M.FRAMES * 0.8 end
+  return 0.9
 end
 
-local function read_bin(path)
-  local f = io.open(path, "rb"); if not f then return nil end
-  local s = f:read("*a"); f:close(); return s
-end
-
--- Wird vom UI-Timer aufgerufen. Liefert nil (läuft noch) oder Ergebnis-Tabelle.
+-- Vom UI-Timer aufgerufen. Liefert nil (läuft noch) oder Ergebnis-Tabelle.
 function M:tick()
-  if self.state ~= "rendering" then return nil end
-  local st = self.render:poll()
-  if st.state == "rendering" then return nil end
-  if st.state ~= "complete" then
-    self:cleanup(); self.state = "error"
-    return { ok = false, message = "Rendern der Kalibrier-Frames fehlgeschlagen (" .. st.state .. ")" }
-  end
-  local ok, res = pcall(function() return self:compute() end)
-  self:cleanup()
-  if not ok then self.state = "error"; return { ok = false, message = tostring(res) } end
-  self.state = "done"
-  return res
-end
-
-function M:compute()
-  local env, E, C, util = self.env, self.env.engine, self.env.calibrate, self.env.util
-  local w, h, n, nf = env.width, env.height, M.FRAMES, M.FLOOR_FRAMES
-  local base = { ffmpeg = env.ffmpeg, cwd = self.work, pattern = "frames/cf_%08d.jpg", ref = env.ref.path,
-                 fps = env.fps, w = w, h = h, first = self.frame, ref_idx = self.ref_idx, count = n }
-  local function with(t) local o = {} for k, v in pairs(base) do o[k] = v end for k, v in pairs(t) do o[k] = v end return o end
-
-  for i = 0, n - 1 do
-    if not util.exists(self.work .. "/frames/" .. string.format(env.Render.PATTERN, self.frame + i)) then
-      error("Gerenderter Frame fehlt: " .. (self.frame + i))
+  local env, util = self.env, self.env.util
+  if self.state == "grabbing" then
+    local st = self.grabber:poll()                 -- ein Viewer-Bild pro Tick
+    if st.state == "failed" then
+      self:cleanup(); self.state = "error"
+      return { ok = false, message = st.error or "Viewer-Bild nicht lesbar" }
     end
+    if st.state == "complete" then
+      self.out = self.work .. "/out"
+      local cmd = env.engine.cmd_calibrate({ engine = env.engine_bin, ffmpeg = env.ffmpeg, dir = self.work,
+        first = self.frame, count = M.FRAMES, floor_count = M.FLOOR_FRAMES, out = self.out,
+        ref = env.ref.path, ref_start = env.ref.start, fps = env.fps, w = env.width, h = env.height })
+      os.execute(env.engine.background(cmd, self.work .. "/engine"))
+      self.state = "computing"
+    end
+    return nil
   end
-  local ok, out = util.run(E.cmd_extract(with({ out_tl = "tl.gray", out_ref = "ref.gray" })))
-  if not ok then error("ffmpeg (Pixel lesen): " .. out) end
-  local tl, ref = read_bin(self.work .. "/tl.gray"), read_bin(self.work .. "/ref.gray")
-  if not tl or #tl < n * w * h or not ref or #ref < n * w * h then error("Zu wenige Pixeldaten von ffmpeg") end
-
-  local split = nf * w * h
-  local lut = C.histogram_lut(tl:sub(1, split), ref:sub(1, split))
-  local diff_before = C.mean_abs_diff(tl, ref)
-  local diff_after = C.mean_abs_diff(C.apply_lut(tl, lut), ref)
-  util.write(self.work .. "/calib.cube", C.cube_text(lut))
-
-  ok, out = util.run(E.cmd_blocks(with({ lut = "calib.cube", out = "blocks.gray" })))
-  if not ok then error("ffmpeg (Differenz): " .. out) end
-  local bw, bh = E.BLOCKS_W, E.BLOCKS_H
-  local blocks = read_bin(self.work .. "/blocks.gray")
-  if not blocks or #blocks < n * bw * bh then error("Zu wenige Differenzdaten von ffmpeg") end
-  local fl = C.noise_floor(blocks:sub(1, nf * bw * bh), nf, bw, bh, M.FLOOR_MARGIN)
-  local check = C.frame_stats(blocks:sub(nf * bw * bh + 1, n * bw * bh), n - nf, bw * bh, fl)
-  local noise_block, noise_avg = 0, 0
-  for _, s in ipairs(check) do noise_block = math.max(noise_block, s.max); noise_avg = math.max(noise_avg, s.avg) end
-
-  local meta = {
-    frame = self.frame, tc = env.tc.from_frames(self.frame, env.fps, env.drop),
-    ref_path = env.ref.path, ref_start = env.ref.start, ref_name = env.ref.name,
-    width = w, height = h, fps = env.fps,
-    diff_before = diff_before, diff_after = diff_after,
-    noise_block = noise_block, noise_avg = noise_avg,
-    th_block = math.max(50, noise_block * 2.5 + 25),
-    th_avg = math.max(5, noise_avg * 3 + 3),
-    created = os.date("%Y-%m-%d %H:%M"),
-    suspicious = diff_after > 40 or noise_avg > 12,
-  }
+  if self.state ~= "computing" then return nil end
+  local done = util.read(self.work .. "/engine.done")
+  if not done then return nil end
+  local code = tonumber(util.trim(done))
+  if code ~= 0 then
+    local err = util.trim(util.read(self.work .. "/engine.err") or "")
+    self:cleanup(); self.state = "error"
+    return { ok = false, message = "GPU-Engine: " .. err }
+  end
+  local meta = env.engine.parse_meta(util.read(self.out .. "/meta.txt"))
+  meta.suspicious = meta.suspicious == 1
+  meta.frame, meta.tc = self.frame, env.tc.from_frames(self.frame, env.fps, env.drop)
+  meta.ref_path, meta.ref_start, meta.ref_name = env.ref.path, env.ref.start, env.ref.name
+  meta.width, meta.height, meta.fps = env.width, env.height, env.fps
+  meta.created = os.date("%Y-%m-%d %H:%M")
   local dir = M.store_dir(env)
   util.mkdirp(dir)
-  util.write(dir .. "/calib.cube", C.cube_text(lut))
-  util.write(dir .. "/floor.pgm", C.pgm(bw, bh, fl))
+  util.run("cp " .. util.q(self.out .. "/lut.txt") .. " " .. util.q(self.out .. "/floor.txt") .. " " .. util.q(dir .. "/"))
   util.write(dir .. "/meta.lua", util.serialize(meta) .. "\n")
   meta.dir = dir
+  self:cleanup()
+  self.state = "done"
   return { ok = true, meta = meta }
 end
 

@@ -13,14 +13,13 @@ function M.new(ctx)
   local self = setmetatable({ ctx = ctx, util = ctx.util, storage = ctx.storage }, M)
   self.tc        = imp("lib/conform/timecode")
   self.engine    = imp("lib/conform/engine")
-  self.calibrate = imp("lib/conform/calibrate")
   self.reference = imp("lib/conform/reference")
-  self.Render    = imp("lib/conform/render")
-  self.Render.log = ctx.util.log
+  self.Grabber   = imp("lib/conform/viewer")
+  self.Sampler   = imp("lib/conform/sampler")
   self.Calibration = imp("lib/conform/calibration")
   self.Job       = imp("lib/conform/job")
   self.choices = self.storage.load("references", {})      -- [timeline_id] = Clip-Name
-  self.ffmpeg, self.ffprobe = self.engine.find_tools(ctx.app, ctx.config.ffmpeg_path)
+  self.ffmpeg, self.engine_bin = self.engine.find_tools(ctx.app, ctx.config.ffmpeg_path)
   return self
 end
 
@@ -90,6 +89,7 @@ function M:blocker()
   if not self.project then return "Kein Projekt geöffnet." end
   if not self.timeline then return "Keine Timeline geöffnet." end
   if not self.ffmpeg then return "ffmpeg nicht gefunden (z. B. brew install ffmpeg)." end
+  if not self.engine_bin then return "GPU-Engine fehlt (im Repo: make engine)." end
   if not self.ref then return "Keine Offline-Referenz gefunden. Bitte Referenzclip in den Media Pool importieren." end
   if not self.ref.fps or math.abs(self.ref.fps - self.fps) > 0.01 then
     return string.format("Framerate der Referenz (%s) passt nicht zur Timeline (%s).", tostring(self.ref.fps), tostring(self.fps))
@@ -105,7 +105,7 @@ function M:env()
     ref = self.ref, ffmpeg = self.ffmpeg, util = self.util, tc = self.tc, fps = self.fps, drop = self.drop,
     cache = self.ctx.root .. "/cache", userdata = self.ctx.root .. "/userdata",
     width = self.width, height = self.height, range_first = self.range_first, range_last = self.range_last,
-    engine = self.engine, calibrate = self.calibrate, Render = self.Render,
+    engine = self.engine, engine_bin = self.engine_bin, Grabber = self.Grabber,
   }
 end
 
@@ -141,9 +141,11 @@ function M:remove_markers()
   return n
 end
 
--- Aufräumen im Leerlauf (vom UI-Timer aufgerufen)
-function M:housekeeping(sweep)
-  if self.project then pcall(self.Render.housekeeping, self.project, sweep) end
+-- Prüfplan: "shots" (Anfang/Mitte/Ende je Shot) oder "all" (jeder Frame)
+function M:plan(mode)
+  local cuts = self.Sampler.cuts(self.timeline)
+  local segs = self.Sampler.segments(cuts, self.range_first, self.range_last)
+  return self.Sampler.plan(mode, segs)
 end
 
 function M:thresholds(level)

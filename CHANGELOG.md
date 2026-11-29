@@ -5,11 +5,13 @@ Alle nennenswerten Änderungen an Conformer. Format: [Keep a Changelog](https://
 ## [Unreleased]
 
 ### Neu
-- Conform-Prüfung: Offline-Referenz wird automatisch erkannt (Timecode-Abdeckung, Name, Verknüpfung), Auswahl pro Timeline.
-- „Calibrate Difference“: Helligkeitsabgleich (Log/709/Grade) + Grundrauschen je Bildblock (Burn-ins, Kompression) an einer passenden Stelle.
-- „Start Comparison“: Resolve rendert die Timeline als kleine JPEG-Sequenz, mehrere ffmpeg-Prozesse vergleichen parallel per Difference; Frames werden sofort nach der Prüfung gelöscht.
-- Fortschrittsbalken mit Restzeit, Cancel, Ergebnisliste mit Timecodes, Sprung zur Stelle, rote Marker, Empfindlichkeit nachträglich änderbar.
-- Render-Einstellungen, Render-Queue und Seite werden nach jedem Lauf wiederhergestellt.
+- Conform-Prüfung gegen die Offline-Referenz: Referenz wird automatisch erkannt (Timecode-Abdeckung, Name), Auswahl pro Timeline.
+- **Kein Rendern:** Die Bilder kommen direkt aus dem Resolve-Viewer (Playhead setzen → Viewer-Bild), Frame für Frame; jedes Bild wird nach der Prüfung sofort gelöscht.
+- Prüfmodus wählbar: **Shots** (Anfang/Mitte/Ende jedes Shots, Standard) oder **Jeder Frame**.
+- **GPU-Engine in Rust** (wgpu → Metal): Skalierung, Luma, Kalibrierungs-LUT, Weichzeichnen, Difference und Blockwerte als Compute-Shader; Referenz-Dekodierung per VideoToolbox.
+- **Parallele Operationen** im Fenster einstellbar (Standard 1).
+- „Calibrate Difference“: Helligkeitsabgleich + Grundrauschen je Bildblock aus 16 Viewer-Bildern.
+- Fortschritt mit Shot-Anzeige und Restzeit, Cancel jederzeit, Ergebnisliste, Sprung, rote Marker, Empfindlichkeit nachträglich änderbar. Playhead und Seite werden danach zurückgestellt.
 
 ### Entfernt
 - Test-Spurenliste aus v0.1.0.

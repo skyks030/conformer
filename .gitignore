@@ -3,3 +3,5 @@ dist/
 *.tmp
 __pycache__/
 .scratch/
+engine/target/
+src/app/bin/conformer-engine

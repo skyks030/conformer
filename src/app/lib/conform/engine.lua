@@ -1,108 +1,47 @@
--- Vergleichs-Engine: baut ffmpeg-Befehle und wertet deren Ausgabe aus.
--- Der eigentliche Pixelvergleich läuft in ffmpeg-Prozessen im Hintergrund,
--- damit DaVinci Resolve nie blockiert.
---
--- Bildpfad je Frame:
---   Timeline (von Resolve gerendert) -> Farbabgleich (lut1d) ─┐
---   Offline-Referenz (ffmpeg dekodiert) ──────────────────────┴─ Difference
---   -> Graustufen -> Blöcke (BW x BH) -> minus Grundrauschen -> signalstats
+-- Anbindung an die GPU-Engine (engine/, Rust + wgpu) und Auswertung ihrer Ergebnisse.
+--   conformer-engine calibrate  – Kalibrierung aus Viewer-Bildern
+--   conformer-engine watch      – verarbeitet Viewer-Bilder, sobald sie bereitliegen
 local M = {}
 
 M.BLOCKS_W, M.BLOCKS_H = 32, 18
+M.BINARY = "conformer-engine"
 
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 M.q = q
 
--- ffmpeg/ffprobe finden (Plugin-eigenes Binary, Homebrew, /usr/local, PATH)
-function M.find_tools(app_dir, override)
-  local cands = {}
-  if override and override ~= "" then cands[#cands + 1] = override end
-  cands[#cands + 1] = app_dir .. "/bin/ffmpeg"
-  cands[#cands + 1] = "/opt/homebrew/bin/ffmpeg"
-  cands[#cands + 1] = "/usr/local/bin/ffmpeg"
-  for _, c in ipairs(cands) do
-    local f = io.open(c, "r")
-    if f then
-      f:close()
-      local probe = c:gsub("ffmpeg$", "ffprobe")
-      local pf = io.open(probe, "r")
-      if pf then pf:close() else probe = nil end
-      return c, probe
-    end
+local function exists(p) local f = io.open(p, "r"); if f then f:close() return true end return false end
+
+-- ffmpeg (für die Referenz) und die Engine finden
+function M.find_tools(app_dir, ffmpeg_override)
+  local ff
+  for _, c in ipairs({ ffmpeg_override or "", app_dir .. "/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg" }) do
+    if c ~= "" and exists(c) then ff = c break end
   end
-  return nil
+  local eng = app_dir .. "/bin/" .. M.BINARY
+  return ff, exists(eng) and eng or nil
 end
 
--- Seek-Zeitpunkt für Frame idx: eine Viertel-Frame-Dauer davor, damit
--- ffmpegs genauer Seek exakt bei Frame idx beginnt.
-function M.seek_seconds(idx, fps)
-  return math.max(0, (idx - 0.25) / fps)
-end
-
--- Ausgabegröße: 480 px breit, Seitenverhältnis der Referenz, gerade Werte
+-- Analysegröße: 960 px breit, Seitenverhältnis der Referenz, gerade Werte
 function M.analysis_size(ref_w, ref_h, width)
-  width = width or 480
+  width = width or 960
   ref_w, ref_h = tonumber(ref_w) or 1920, tonumber(ref_h) or 1080
   local h = math.floor(width * ref_h / ref_w / 2 + 0.5) * 2
   return width, math.max(2, h)
 end
 
--- Gemeinsame Eingänge: Timeline-Bildsequenz ab Frame `first`, Referenz ab ref_idx
-local function inputs(o)
-  return string.format("-start_number %d -framerate %s -i %s -ss %.6f -i %s",
-    o.first, o.fps, q(o.pattern), M.seek_seconds(o.ref_idx, o.fps), q(o.ref))
+local function common(o)
+  return string.format("--ref %s --ref-start %d --fps %s --width %d --height %d --ffmpeg %s",
+    q(o.ref), o.ref_start, tostring(o.fps), o.w, o.h, q(o.ffmpeg))
 end
 
--- Dateinamen im Filtergraph: nur einfache Namen (ffmpeg läuft im Arbeitsordner),
--- damit Pfade mit Leerzeichen/Apostroph keine Maskierungsprobleme machen.
-local function safe_name(n)
-  assert(tostring(n):match("^[%w_%.%-]+$"), "unsicherer Dateiname im Filtergraph: " .. tostring(n))
-  return n
+function M.cmd_calibrate(o)
+  return string.format("exec %s calibrate --dir %s --first %d --count %d --floor-count %d --out %s %s",
+    q(o.engine), q(o.dir), o.first, o.count, o.floor_count, q(o.out), common(o))
 end
 
--- Beide Seiten werden in Luma (Helligkeit) verglichen: Für einen Conform zählt
--- Schnitt/Shot/Bildausschnitt, nicht die Farbe. Leichte Weichzeichnung dämpft
--- Kompressionsartefakte und Subpixel-Unterschiede durch Skalierung.
-M.BLUR = 1.0
-
-local function tl_chain(o, with_lut)
-  local s = string.format("[0:v]setpts=N/(%s*TB),scale=%d:%d:flags=area,format=gray", o.fps, o.w, o.h)
-  if with_lut and o.lut then
-    -- 1D-LUT wirkt auf RGB: Grau -> RGB (identische Kanäle) -> LUT -> Grau
-    s = s .. ",format=rgb24,lut1d=file=" .. safe_name(o.lut) .. ",format=gray"
-  end
-  return s
-end
-local function ref_chain(o)
-  return string.format("[1:v]setpts=N/(%s*TB),scale=%d:%d:flags=area,format=gray", o.fps, o.w, o.h)
-end
-local function blur() return string.format("gblur=sigma=%.2f", M.BLUR) end
-
--- Rohpixel (Luma, 1 Byte/Pixel) beider Seiten für die Kalibrierung
-function M.cmd_extract(o)
-  return string.format(
-    "cd %s && exec %s -v error -nostdin -y %s -filter_complex %s -map '[t]' -frames:v %d -f rawvideo %s -map '[r]' -frames:v %d -f rawvideo %s",
-    q(o.cwd), q(o.ffmpeg), inputs(o),
-    q(tl_chain(o, false) .. "[t];" .. ref_chain(o) .. "[r]"),
-    o.count, q(o.out_tl), o.count, q(o.out_ref))
-end
-
--- Differenz-Blöcke (ohne Grundrauschen) als rohe Graustufen – für die Kalibrierung
-function M.cmd_blocks(o)
-  local graph = tl_chain(o, true) .. "[t];" .. ref_chain(o) .. "[r];" ..
-    string.format("[t]%s[tb];[r]%s[rb];[tb][rb]blend=all_mode=difference:shortest=1,scale=%d:%d:flags=area[d]", blur(), blur(), M.BLOCKS_W, M.BLOCKS_H)
-  return string.format("cd %s && exec %s -v error -nostdin -y %s -filter_complex %s -map '[d]' -frames:v %d -f rawvideo %s",
-    q(o.cwd), q(o.ffmpeg), inputs(o), q(graph), o.count, q(o.out))
-end
-
--- Hauptvergleich eines Abschnitts: schreibt Kennzahlen pro Frame in o.metrics
-function M.cmd_compare(o)
-  local graph = tl_chain(o, true) .. "[t];" .. ref_chain(o) .. "[r];" ..
-    string.format("[t]%s[tb];[r]%s[rb];[tb][rb]blend=all_mode=difference:shortest=1,scale=%d:%d:flags=area[d];", blur(), blur(), M.BLOCKS_W, M.BLOCKS_H) ..
-    "[2:v]format=gray[fl];[d][fl]blend=all_mode=subtract:shortest=0:repeatlast=1," ..
-    "signalstats,metadata=mode=print:file=" .. safe_name(o.metrics)
-  return string.format("cd %s && exec %s -v error -nostdin -y %s -loop 1 -framerate %s -i %s -filter_complex %s -frames:v %d -f null -",
-    q(o.cwd), q(o.ffmpeg), inputs(o), o.fps, q(o.floor), q(graph), o.count)
+function M.cmd_watch(o)
+  return string.format("exec %s watch --dir %s --calib %s --workers %d %s",
+    q(o.engine), q(o.dir), q(o.calib), o.workers or 1, common(o))
 end
 
 -- Startet einen Befehl im Hintergrund; PID, Exit-Code und stderr landen in Dateien.
@@ -111,33 +50,41 @@ function M.background(cmd, base)
     cmd, q(base .. ".err"), q(base .. ".pid"), q(base .. ".done"))
 end
 
--- Kennzahlen aus der metadata=print-Ausgabe: { {avg=, max=}, ... } in Frame-Reihenfolge
-function M.parse_metrics(text)
-  local frames, cur = {}, nil
-  for line in (text or ""):gmatch("[^\n]+") do
-    local n = line:match("^frame:(%d+)")
-    if n then
-      cur = { avg = 0, max = 0 }
-      frames[tonumber(n) + 1] = cur
-    elseif cur then
-      local k, v = line:match("^lavfi%.signalstats%.(Y[AM][VA][GX])=([%d%.%-]+)")
-      if k == "YAVG" then cur.avg = tonumber(v) elseif k == "YMAX" then cur.max = tonumber(v) end
+-- Zeilen "<frame> <avg> <max>" bzw. "<frame> ERR <text>"; nur vollständige Zeilen.
+-- Liefert Liste, neue Leseposition.
+function M.parse_results(text, offset)
+  local out, pos = {}, offset or 0
+  local chunk = (text or ""):sub(pos + 1)
+  for line in chunk:gmatch("([^\n]*)\n") do
+    pos = pos + #line + 1
+    local f, rest = line:match("^(%-?%d+)%s+(.*)$")
+    if f then
+      local err = rest:match("^ERR%s+(.*)$")
+      if err then
+        out[#out + 1] = { frame = tonumber(f), error = err }
+      else
+        local a, m = rest:match("^([%d%.]+)%s+([%d%.]+)")
+        out[#out + 1] = { frame = tonumber(f), avg = tonumber(a), max = tonumber(m) }
+      end
     end
   end
-  return frames
+  return out, pos
 end
 
--- Ein Frame gilt als abweichend, wenn ein Bildblock oder der Mittelwert die Schwelle übersteigt.
+-- "key value"-Zeilen (meta.txt der Engine)
+function M.parse_meta(text)
+  local t = {}
+  for k, v in (text or ""):gmatch("(%S+)%s+([^\n]*)") do t[k] = tonumber(v) or v end
+  return t
+end
+
 function M.is_mismatch(m, th)
   return m.max > th.block or m.avg > th.avg
 end
 
 -- Aufeinanderfolgende abweichende Frames zu Bereichen zusammenfassen.
--- frames: Liste {frame=<timeline-frame>, avg=, max=} (beliebige Reihenfolge)
--- th.min_block_run: Bereiche, die NUR über einzelne Bildblöcke ausgelöst wurden
--- (Mittelwert unter der Schwelle), müssen mindestens so viele Frames lang sein.
--- Das filtert Kompressions-Spitzen einzelner Keyframes, ganze falsche Frames
--- (hoher Mittelwert) werden immer gemeldet – auch einzeln.
+-- th.min_block_run: Bereiche, die NUR über einzelne Bildblöcke ausgelöst wurden,
+-- müssen mindestens so viele Frames lang sein (filtert Kompressions-Spitzen).
 function M.ranges(frames, th)
   table.sort(frames, function(a, b) return a.frame < b.frame end)
   local all, cur = {}, nil

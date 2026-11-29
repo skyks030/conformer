@@ -34,9 +34,9 @@ for f in "${TEXT_FILES[@]}"; do
 done
 
 suite "Sicherheit & Hygiene"
-it "keine absoluten Benutzerpfade in src/" bash -c "! grep -rn '/Users/' src/"
+it "keine absoluten Benutzerpfade in src/" bash -c "! grep -rIn '/Users/' src/"
 it "keine Tokens/Keys im Repo" bash -c "! grep -rnE 'gh[pousr]_[A-Za-z0-9]{20,}|BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|AKIA[0-9A-Z]{16}' src scripts tests Makefile"
-it "keine TODO/FIXME in src/" bash -c "! grep -rnE 'TODO|FIXME|XXX' src/"
+it "keine TODO/FIXME in src/" bash -c "! grep -rInE 'TODO|FIXME|XXX' src/"
 it "keine .DS_Store im Quellbaum" bash -c "[[ -z \$(find src -name .DS_Store) ]]"
 it "kein os.exit im Plugin (würde Resolve-Skriptumgebung beenden)" bash -c "! grep -rn 'os.exit' src/"
 it "Netzwerkzugriffe (curl) nur im Updater" bash -c "[[ -z \$(grep -rlE 'curl -' src/ | grep -vE 'lib/updater.lua|bin/update.sh') ]]"

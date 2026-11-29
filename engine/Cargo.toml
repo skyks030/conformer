@@ -1,0 +1,17 @@
+[package]
+name = "conformer-engine"
+version = "0.2.0"
+edition = "2021"
+description = "GPU-Vergleichs-Engine für Conformer (DaVinci Resolve Plugin)"
+
+[dependencies]
+wgpu = "22"
+pollster = "0.3"
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
