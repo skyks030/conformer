@@ -23,6 +23,8 @@ git -C "$REPO" push --follow-tags
 [[ -n "$RESTART" ]] && NOTES="$NOTES
 
 [requires-restart]"
-gh release create "v$NEW" "$ZIP" "$ZIP.sha256" --repo "$(cd "$REPO" && gh repo view --json nameWithOwner -q .nameWithOwner)" \
+# Gleichbleibender Name für den Download-Link in der README (…/releases/latest/download/Conformer-Installer.zip)
+cp "$ZIP" "$DIST/Conformer-Installer.zip"
+gh release create "v$NEW" "$ZIP" "$ZIP.sha256" "$DIST/Conformer-Installer.zip" --repo "$(cd "$REPO" && gh repo view --json nameWithOwner -q .nameWithOwner)" \
   --title "Conformer v$NEW" --notes "$NOTES"
 c_ok "Release v$NEW veröffentlicht"

@@ -131,25 +131,39 @@ function M:check_current()
   }
 end
 
--- Marker für alle Abweichungen setzen (rot, mit Dauer); ersetzt frühere Conformer-Marker
-function M:add_markers(ranges)
-  self:remove_markers()
+-- Marker: Conformer kennzeichnet seine Marker über customData "conformer:<Lauf-ID>".
+-- Manuell gesetzte Marker (ohne diese Kennung) werden nie angefasst.
+local function is_ours(m, run_id)
+  local cd = tostring(m.customData or "")
+  if run_id then return cd == "conformer:" .. run_id end
+  return cd:sub(1, 9) == "conformer"
+end
+
+-- Entfernt die Marker eines Laufs (run_id) bzw. ALLE Conformer-Marker (run_id = nil)
+function M:remove_markers(run_id)
+  if not self.timeline then return 0 end
   local n = 0
-  for i, r in ipairs(ranges or {}) do
-    if self.timeline:AddMarker(r.first - self.tl_start, "Red", "Conform " .. i,
-      string.format("Übereinstimmung mit der Offline-Referenz: %.1f %%", r.min_sim), r.last - r.first + 1, "conformer") then
-      n = n + 1
-    end
+  for frame, m in pairs(self.timeline:GetMarkers() or {}) do
+    if is_ours(m, run_id) and self.timeline:DeleteMarkerAtFrame(frame) then n = n + 1 end
   end
   return n
 end
 
--- Entfernt alle von Conformer gesetzten Marker (API löscht je Aufruf nur einen)
-function M:remove_markers()
-  if not self.timeline then return 0 end
-  local n = 0
-  while n < 100000 and self.timeline:DeleteMarkerByCustomData("conformer") do n = n + 1 end
-  return n
+-- Setzt rote Marker für die Abweichungen eines Laufs (ersetzt dessen frühere Marker).
+-- Liefert gesetzt, übersprungen (Frame bereits mit anderem Marker belegt)
+function M:add_markers(ranges, run_id)
+  self:remove_markers(run_id)
+  local n, skipped = 0, 0
+  for i, r in ipairs(ranges or {}) do
+    if self.timeline:AddMarker(r.first - self.tl_start, "Red", "Conform " .. i,
+      string.format("Übereinstimmung mit der Offline-Referenz: %.1f %% (Lauf %s)", r.min_sim, run_id), r.last - r.first + 1,
+      "conformer:" .. run_id) then
+      n = n + 1
+    else
+      skipped = skipped + 1
+    end
+  end
+  return n, skipped
 end
 
 return M

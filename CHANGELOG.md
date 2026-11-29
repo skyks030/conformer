@@ -2,9 +2,12 @@
 
 Alle nennenswerten Änderungen an Conformer. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-30
 
 ### Neu
+- **Läufe pro Timeline:** Jeder Vergleich wird gespeichert. Beim Öffnen bzw. Timeline-Wechsel erscheint der letzte Lauf der aktiven Timeline; ein Dropdown zeigt alle früheren Läufe.
+- **Marker pro Lauf:** „Marker entfernen“ betrifft nur den angezeigten Lauf, „Alle Conformer-Marker entfernen“ alle Plugin-Marker der Timeline. Eigene Marker werden nie angefasst.
+- Knopf **„Nach Updates suchen“** im Fenster.
 - Conform-Prüfung gegen die **mit der Timeline verknüpfte** Offline-Referenz (wird automatisch erkannt; ohne Verknüpfung steht das im Fenster).
 - **Kein Rendern:** Bilder kommen direkt aus dem Resolve-Viewer. Playhead-Helfer umgehen Resolves feste Wartezeit von ~0,45 s pro `SetCurrentTimecode` → ca. 23 fps statt 2 fps (gemessen, jeder Frame).
 - **GPU-Engine in Rust** (wgpu/Metal): Skalierung, Luma, Weichzeichnen; Übereinstimmung in % mit Helligkeitsangleich pro Frame (keine Kalibrierung mehr nötig). Referenz per Dekoder-Stream (VideoToolbox) statt Neustart pro Frame.

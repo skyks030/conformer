@@ -84,6 +84,39 @@ local steps = {
       for _, r in ipairs(h.state.ranges) do d[#d + 1] = r.first .. "-" .. r.last end
       local r = h.state.ranges[1]
       return expect(#h.state.ranges == 1 and r.first == 86500 and r.last == 86523, table.concat(d, ", ")) end },
+  { name = "Lauf-Dropdown: neuester Lauf (jeder Frame) ausgewählt, älterer verfügbar", check = function(h)
+      return expect(#h.state.runs >= 2 and h.items.Runs.CurrentIndex == 0 and h.state.run_meta.mode == "all", #h.state.runs .. " Läufe") end },
+  { name = "älteren Lauf (Shots) wählen zeigt dessen Ergebnis", act = function(h) h.items.Runs.CurrentIndex = 1 end,
+    check = function(h)
+      return expect(h.state.run_meta and h.state.run_meta.mode == "shots" and #h.state.ranges == 1, h.items.ResultInfo.Text) end },
+  { name = "Marker dieses Laufs setzen (+ eigener Marker des Nutzers)", act = function(h)
+      tl:AddMarker(5, "Blue", "Mein Marker", "vom Nutzer", 1, "")
+      h.items.Markers:Click() end,
+    check = function()
+      local ours, mine = 0, 0
+      for _, m in pairs(tl:GetMarkers() or {}) do
+        if tostring(m.customData):find("^conformer:") then ours = ours + 1 elseif m.name == "Mein Marker" then mine = mine + 1 end
+      end
+      return expect(ours == 1 and mine == 1, ours .. " Conformer, " .. mine .. " eigene") end },
+  { name = "'Marker entfernen' entfernt nur diesen Lauf, eigener Marker bleibt", act = function(h) h.items.ClearMarkers:Click() end,
+    check = function()
+      local ours, mine = 0, 0
+      for _, m in pairs(tl:GetMarkers() or {}) do
+        if tostring(m.customData):find("^conformer") then ours = ours + 1 elseif m.name == "Mein Marker" then mine = mine + 1 end
+      end
+      return expect(ours == 0 and mine == 1, ours .. " Conformer, " .. mine .. " eigene") end },
+  { name = "'Alle Conformer-Marker entfernen' lässt eigene Marker stehen", act = function(h)
+      h.items.Markers:Click(); h.items.ClearAllMarkers:Click() end,
+    check = function()
+      local ours, mine = 0, 0
+      for _, m in pairs(tl:GetMarkers() or {}) do
+        if tostring(m.customData):find("^conformer") then ours = ours + 1 elseif m.name == "Mein Marker" then mine = mine + 1 end
+      end
+      if ours == 0 and mine == 1 then tl:DeleteMarkerAtFrame(5) end
+      return expect(ours == 0 and mine == 1, ours .. " Conformer, " .. mine .. " eigene") end },
+  { name = "Nach Updates suchen gibt Rückmeldung", act = function(h) h.items.CheckUpdate:Click() end, ticks = 30,
+    check = function(h) return expect(h.items.Status.Text:find("Conformer ist aktuell", 1, true) or h.items.Status.Text:find("Update", 1, true)
+      and not h.items.Status.Text:find("Suche", 1, true), h.items.Status.Text) end },
   { name = "kein Render-Job, Playhead zurück, aufgeräumt", ticks = 10, check = function()
       return expect(#(project:GetRenderJobList() or {}) == jobs_before and tl:GetCurrentTimecode() == "01:00:01:00"
         and work_dirs() == "" and helpers() == 0,

@@ -1,5 +1,15 @@
 # Conformer
 
+### ⬇️ [Installer herunterladen (neueste Version)](https://github.com/skyks030/conformer/releases/latest/download/Conformer-Installer.zip)
+
+ZIP entpacken → **`Install Conformer.command`** doppelklicken (beim ersten Mal: Rechtsklick › Öffnen) →
+DaVinci Resolve neu starten → Edit-Seite › **Workspace › Scripts › Conformer**.
+Voraussetzungen: DaVinci Resolve **Studio** auf einem Apple-Silicon-Mac, [ffmpeg](https://formulae.brew.sh/formula/ffmpeg)
+(`brew install ffmpeg`) und in Resolve › Einstellungen › System › Allgemein „Externes Scripting verwenden: **Lokal**“.
+Updates meldet das Plugin danach selbst.
+
+---
+
 Plugin für **DaVinci Resolve Studio** (getestet mit 20.3.3 Build 10, macOS).
 
 Conformer prüft den Conform eines Films gegen die **Offline-Referenz** (z. B. Avid-Export): Jeder Frame
@@ -21,7 +31,7 @@ Rust (`brew install rust`, dann `make engine`).
 
 ## Installation (Nutzer)
 
-1. `conformer-vX.Y.Z.zip` von den [Releases](https://github.com/skyks030/conformer/releases) laden und entpacken.
+1. [Installer herunterladen](https://github.com/skyks030/conformer/releases/latest/download/Conformer-Installer.zip) (oder eine bestimmte Version unter [Releases](https://github.com/skyks030/conformer/releases)) und entpacken.
 2. `Install Conformer.command` doppelklicken. Beim ersten Mal: Rechtsklick › Öffnen.
 3. DaVinci Resolve neu starten.
 4. Auf der **Edit-Seite**: **Workspace › Scripts › Conformer**.

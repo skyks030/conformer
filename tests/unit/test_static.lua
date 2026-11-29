@@ -57,7 +57,7 @@ local function sandboxed(file)
 end
 for _, name in ipairs({ "config", "lib/util", "lib/storage", "lib/updater", "ui/main_window",
                          "lib/conform/timecode", "lib/conform/engine", "lib/conform/reference", "lib/conform/sampler",
-                         "lib/conform/viewer", "lib/conform/job", "lib/conform/session" }) do
+                         "lib/conform/viewer", "lib/conform/job", "lib/conform/session", "lib/conform/runs" }) do
   T.it(name .. ".lua setzt keine Globals", function()
     local chunk, leaks = sandboxed(T.APP .. "/" .. name .. ".lua")
     local M = chunk()

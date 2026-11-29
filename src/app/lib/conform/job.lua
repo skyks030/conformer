@@ -101,26 +101,9 @@ function M:progress()
   }
 end
 
--- Abweichungen für eine Schwelle (in %), jederzeit neu berechenbar.
---   "all":   aufeinanderfolgende Frames unter der Schwelle bilden Bereiche
---   "shots": ein Shot ist auffällig, wenn eine seiner Stichproben unter der Schwelle liegt
-function M:ranges(threshold)
-  local E = self.env.engine
-  if self.plan.mode == "all" then
-    local frames = {}
-    for f, s in pairs(self.sims) do frames[#frames + 1] = { frame = f, sim = s } end
-    return E.ranges(frames, threshold)
-  end
-  local out = {}
-  for i, s in ipairs(self.plan.segments) do
-    local min_sim
-    for f = s.first, s.last do
-      local v = self.sims[f]
-      if v and self.plan.owner[f] == i then min_sim = math.min(min_sim or 100, v) end
-    end
-    if min_sim and min_sim < threshold then out[#out + 1] = { first = s.first, last = s.last, min_sim = min_sim } end
-  end
-  return out
+-- Messwerte als Lauf (für runs.save / runs.ranges)
+function M:run_data()
+  return { mode = self.plan.mode, segments = self.plan.segments, sims = self.sims, owner = self.plan.owner }
 end
 
 function M:cancel()

@@ -50,8 +50,9 @@ function M.run(ctx)
   local session = Session.new(ctx)
   local tc = session.tc
 
+  local Runs = ctx.import("lib/conform/runs")
+  local userdata = ctx.root .. "/userdata"
   local settings = storage.load("settings", {})
-  local saved_results = storage.load("results", {})       -- [timeline_id] = { ranges, threshold, date }
   settings.threshold = tonumber(settings.threshold) or 95.0
   settings.workers = settings.workers or 1
   settings.mode = (settings.mode == "all") and "all" or "shots"
@@ -71,7 +72,10 @@ function M.run(ctx)
         ui:Button{ ID = "UpdateSkip", Text = "Diese Version überspringen" },
       },
     },
-    ui:Label{ ID = "Info", Text = "…", WordWrap = true, Weight = 0 },
+    ui:HGroup{ Weight = 0,
+      ui:Label{ ID = "Info", Text = "…", WordWrap = true, Weight = 1 },
+      ui:Button{ ID = "CheckUpdate", Text = "Nach Updates suchen", Weight = 0 },
+    },
     ui:HGroup{ Weight = 0,
       ui:Button{ ID = "Check", Text = "Check Current Frame", Weight = 0 },
       ui:Label{ ID = "CheckResult", Text = "", Weight = 1 },
@@ -94,12 +98,22 @@ function M.run(ctx)
     },
     ui:Label{ ID = "Bar", Text = "Bereit", Alignment = { AlignHCenter = true, AlignVCenter = true }, Weight = 0, StyleSheet = bar_style(0) },
     ui:Label{ ID = "BarInfo", Text = "", Weight = 0, WordWrap = true, StyleSheet = "QLabel { color: #aaa; }" },
+    ui:HGroup{ Weight = 0,
+      ui:Label{ Text = "Lauf:", Weight = 0 },
+      ui:ComboBox{ ID = "Runs", Weight = 1 },
+    },
     ui:Tree{ ID = "Results", Weight = 1, RootIsDecorated = false, AlternatingRowColors = true,
              SelectionMode = "SingleSelection", Events = { ItemClicked = true, ItemDoubleClicked = true } },
     ui:HGroup{ Weight = 0,
       ui:Label{ ID = "ResultInfo", Text = "", Weight = 1 },
       ui:Button{ ID = "Markers", Text = "Als Marker setzen", Weight = 0, Enabled = false },
-      ui:Button{ ID = "ClearMarkers", Text = "Marker entfernen", Weight = 0 },
+      ui:Button{ ID = "ClearMarkers", Text = "Marker entfernen", Weight = 0, Enabled = false,
+                 ToolTip = "Entfernt nur die Marker des angezeigten Laufs" },
+    },
+    ui:HGroup{ Weight = 0,
+      ui:HGap(0, 1),
+      ui:Button{ ID = "ClearAllMarkers", Text = "Alle Conformer-Marker entfernen", Weight = 0,
+                 ToolTip = "Entfernt alle von Conformer gesetzten Marker dieser Timeline – eigene Marker bleiben erhalten" },
     },
     ui:Label{ ID = "Status", Text = "", Weight = 0, WordWrap = true, StyleSheet = "QLabel { color: #888; }" },
   })
@@ -115,7 +129,8 @@ function M.run(ctx)
   items.Mode:AddItem("Jeden Frame prüfen")
   items.Mode.CurrentIndex = settings.mode == "all" and 1 or 0
 
-  local state = { result = "quit", ticks = 0, ranges = {}, job = nil, last_job = nil, check = nil, last_check = nil }
+  local state = { result = "quit", ticks = 0, ranges = {}, job = nil, last_job = nil, check = nil, last_check = nil,
+                  runs = {}, run = nil, run_meta = nil, building = false, manual_update = false }
 
   local function set_status(s) items.Status.Text = s end
   local function busy() return state.job ~= nil or state.check ~= nil end
@@ -147,7 +162,10 @@ function M.run(ctx)
     items.Cancel.Enabled = state.job ~= nil
     items.Mode.Enabled = not b
     items.Workers.Enabled = not b
-    items.Markers.Enabled = not b and #state.ranges > 0
+    items.Markers.Enabled = not b and #state.ranges > 0 and state.run_meta ~= nil
+    items.ClearMarkers.Enabled = not b and state.run_meta ~= nil
+    items.ClearAllMarkers.Enabled = not b and session.timeline ~= nil
+    items.Runs.Enabled = not b and #state.runs > 0
   end
 
   local function idle_bar()
@@ -170,14 +188,52 @@ function M.run(ctx)
     end
   end
 
+  -- Läufe der aktiven Timeline ins Dropdown laden und einen auswählen (Standard: neuester)
+  local function select_run(meta)
+    state.run_meta, state.run = meta, nil
+    if meta then
+      local ok, run = pcall(Runs.load, util, userdata, session.timeline_id, meta.id)
+      state.run = ok and run or nil
+      if meta.threshold then
+        settings.threshold = meta.threshold
+        state.building = true
+        items.Threshold.Value = math.floor(meta.threshold * 10 + 0.5)
+        state.building = false
+        update_threshold_text()
+      end
+    end
+    if state.run then
+      local ranges = Runs.ranges(state.run, settings.threshold)
+      show_ranges(ranges, string.format("%d Abweichung(en) bei %s · Lauf vom %s", #ranges, pct(settings.threshold), meta.date))
+    else
+      show_ranges({}, meta and "Messwerte dieses Laufs nicht gefunden" or "Noch kein Vergleich für diese Timeline")
+    end
+    update_controls()
+  end
+
+  local function run_label(r)
+    return string.format("%s · %s · %s Frames%s", r.date, r.mode == "all" and "jeder Frame" or "Shots",
+      fmt_int(r.frames), r.fps and (" · " .. dec(r.fps) .. " fps") or "")
+  end
+
+  local function load_runs(select_id)
+    state.runs = session.timeline_id and Runs.list(util, userdata, session.timeline_id) or {}
+    state.building = true
+    items.Runs:Clear()
+    local pick = 1
+    for i, r in ipairs(state.runs) do
+      items.Runs:AddItem(run_label(r))
+      if select_id and r.id == select_id then pick = i end
+    end
+    if #state.runs == 0 then items.Runs:AddItem("– noch kein Vergleich –") end
+    items.Runs.CurrentIndex = (#state.runs > 0) and (pick - 1) or 0
+    state.building = false
+    select_run(state.runs[pick])
+  end
+
   local function full_refresh()
     update_info()
-    local saved = session.timeline_id and saved_results[session.timeline_id]
-    if saved then
-      show_ranges(saved.ranges, string.format("%d Abweichung(en) aus dem letzten Lauf (%s)", #(saved.ranges or {}), saved.date or "?"))
-    else
-      show_ranges({}, "")
-    end
+    load_runs()
     local blocker = session:blocker()
     set_status(blocker and ("<span style='color:#e05a4f'>" .. html(blocker) .. "</span>" ..
       ((blocker:find("verknüpft") and "<br>In Resolve: Media Pool › Rechtsklick auf die Timeline › Timelines › Link Offline Reference Clip.") or ""))
@@ -287,14 +343,14 @@ function M.run(ctx)
     state.job, state.last_job = nil, job
     local p = job:progress()
     if job.state == "done" then
-      local ranges = job:ranges(settings.threshold)
-      saved_results[session.timeline_id] = { ranges = ranges, threshold = settings.threshold, date = os.date("%Y-%m-%d %H:%M") }
-      storage.save("results", saved_results)
+      local meta = Runs.save(util, userdata, session.timeline_id, job:run_data(),
+        { threshold = settings.threshold, fps = p.fps, ref_name = session.ref and session.ref.name, workers = job.workers })
+      local ranges = Runs.ranges(job:run_data(), settings.threshold)
       local avg = p.fps
       if avg > 0 then settings.last_fps = avg; storage.save("settings", settings) end
       set_bar(1, string.format("Fertig – %s Frames in %s (⌀ %s fps)", fmt_int(p.compared), tc.duration(p.elapsed), dec(avg)))
       items.BarInfo.Text = speed_text(p)
-      show_ranges(ranges)
+      load_runs(meta.id)
       set_status(#ranges == 0 and "Keine Abweichungen gefunden." or (#ranges .. " Abweichung(en) gefunden."))
       util.log(string.format("Vergleich fertig: %d Abweichungen, %d Frames, %.1f fps, Playhead %.0f ms, Export %.0f ms, Engine %.1f/%.1f/%.1f/%.1f ms",
         #ranges, p.compared, avg, p.ms_playhead, p.ms_export, p.ms_still, p.ms_ref, p.ms_gpu, p.ms_metric))
@@ -327,21 +383,40 @@ function M.run(ctx)
   function win.On.Results.ItemDoubleClicked(ev) local r = selected_range(ev); if r then session:jump(r.first) end end
 
   function win.On.Markers.Clicked()
-    set_status(session:add_markers(state.ranges) .. " rote Marker gesetzt (ersetzt frühere Conformer-Marker).")
+    if not state.run_meta then return end
+    local n, skipped = session:add_markers(state.ranges, state.run_meta.id)
+    set_status(n .. " rote Marker für diesen Lauf gesetzt" ..
+      (skipped > 0 and (" · " .. skipped .. " übersprungen (an der Stelle liegt schon ein anderer Marker)") or "") .. ".")
   end
   function win.On.ClearMarkers.Clicked()
-    set_status(session:remove_markers() .. " Conformer-Marker entfernt.")
+    if not state.run_meta then return end
+    set_status(session:remove_markers(state.run_meta.id) .. " Marker dieses Laufs entfernt.")
+  end
+  function win.On.ClearAllMarkers.Clicked()
+    set_status(session:remove_markers(nil) .. " Conformer-Marker entfernt (eigene Marker bleiben erhalten).")
+  end
+
+  function win.On.Runs.CurrentIndexChanged()
+    if state.building or busy() then return end
+    select_run(state.runs[items.Runs.CurrentIndex + 1])
+  end
+
+  function win.On.CheckUpdate.Clicked()
+    state.manual_update = true
+    updater.start_check()
+    set_status("Suche nach Updates …")
   end
 
   function win.On.Threshold.ValueChanged()
+    if state.building then return end
     settings.threshold = math.floor(items.Threshold.Value + 0.5) / 10
     update_threshold_text()
     storage.save("settings", settings)
-    if state.last_job and state.last_job.state == "done" then
-      local ranges = state.last_job:ranges(settings.threshold)
-      saved_results[session.timeline_id] = { ranges = ranges, threshold = settings.threshold, date = os.date("%Y-%m-%d %H:%M") }
-      storage.save("results", saved_results)
-      show_ranges(ranges)
+    if state.run and state.run_meta then
+      local ranges = Runs.ranges(state.run, settings.threshold)
+      Runs.update(util, userdata, session.timeline_id, state.run_meta.id, { threshold = settings.threshold })
+      state.run_meta.threshold = settings.threshold
+      show_ranges(ranges, string.format("%d Abweichung(en) bei %s · Lauf vom %s", #ranges, pct(settings.threshold), state.run_meta.date))
     end
     update_controls()
   end
@@ -426,8 +501,17 @@ function M.run(ctx)
 
     local info = updater.poll()
     if info then
-      if info.status == "available" and settings.skip_version ~= info.latest then show_update(info)
-      elseif info.status == "error" then util.log("Update-Prüfung:", info.message) end
+      local manual = state.manual_update
+      state.manual_update = false
+      if info.status == "available" and (manual or settings.skip_version ~= info.latest) then
+        show_update(info)
+        if manual then set_status("Update v" .. info.latest .. " verfügbar.") end
+      elseif info.status == "none" then
+        if manual then set_status("Conformer ist aktuell (v" .. ctx.version .. ").") end
+      elseif info.status == "error" then
+        util.log("Update-Prüfung:", info.message)
+        if manual then set_status("Update-Prüfung fehlgeschlagen: " .. tostring(info.message)) end
+      end
     end
 
     if ctx.dev and not busy() and state.ticks % 2 == 0 then
