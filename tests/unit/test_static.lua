@@ -32,7 +32,7 @@ end)
 T.it("kein require() im Plugin (bricht Hot-Reload)", function()
   for _, f in ipairs(src) do
     local code = (T.read(f) or ""):gsub("%-%-%[%[.-%]%]", ""):gsub("%-%-[^\n]*", "")
-    T.no(code:match("[^%w_]require%s*%("), f)
+    T.no(code:gsub('require%("ffi"%)', ""):match("[^%w_]require%s*%("), f)
   end
 end)
 T.it("jedes Modul in lib/ und ui/ gibt eine Tabelle zurück", function()
@@ -57,7 +57,7 @@ local function sandboxed(file)
 end
 for _, name in ipairs({ "config", "lib/util", "lib/storage", "lib/updater", "ui/main_window",
                          "lib/conform/timecode", "lib/conform/engine", "lib/conform/reference", "lib/conform/sampler",
-                         "lib/conform/viewer", "lib/conform/calibration", "lib/conform/job", "lib/conform/session" }) do
+                         "lib/conform/viewer", "lib/conform/job", "lib/conform/session" }) do
   T.it(name .. ".lua setzt keine Globals", function()
     local chunk, leaks = sandboxed(T.APP .. "/" .. name .. ".lua")
     local M = chunk()

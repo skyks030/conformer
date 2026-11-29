@@ -1,30 +1,28 @@
-//! conformer-engine – GPU-Vergleich von Viewer-Bildern mit der Offline-Referenz.
+//! conformer-engine – vergleicht Viewer-Bilder aus Resolve mit der Offline-Referenz.
 //!
-//!   conformer-engine calibrate --dir D --first F --count N --floor-count K --ref R --ref-start S
-//!                              --fps 24 --width W --height H --out O [--ffmpeg P]
-//!   conformer-engine watch     --dir D --calib C --ref R --ref-start S --fps 24 --width W --height H
-//!                              [--workers N] [--ffmpeg P]
+//!   conformer-engine watch --dir D --ref R --ref-start S --fps 24 --width W --height H [--workers N] [--ffmpeg P]
+//!       verarbeitet jedes cf_<frame>.jpg, sobald cf_<frame>.ready existiert, schreibt
+//!       "<frame> <übereinstimmung%> <ms_bild> <ms_referenz> <ms_gpu> <ms_metrik>" nach results.txt
+//!       und löscht das Bild. Ende bei Datei STOP (nach der Warteschlange) bzw. sofort bei ABORT.
+//!   conformer-engine check --still F --frame N --ref R --ref-start S --fps 24 --width W --height H
+//!       vergleicht ein einzelnes Bild, Ausgabe wie oben auf stdout.
+//!   conformer-engine bench --dir D --first N --count C ... [--workers N]
+//!       misst den Durchsatz mit vorhandenen Bildern (ohne sie zu löschen).
 //!   conformer-engine info
-//!
-//! watch: verarbeitet jedes Viewer-Bild cf_<frame>.jpg, sobald cf_<frame>.ready existiert,
-//! schreibt "<frame> <avg> <max>" nach results.txt und löscht das Bild. Ende bei Datei STOP
-//! (nach Abarbeiten der Warteschlange) bzw. sofort bei ABORT.
 
-mod calib;
 mod gpu;
+mod metric;
+mod reference;
 
+use reference::RefPool;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
-
-pub const BW: u32 = 32;
-pub const BH: u32 = 18;
+use std::time::{Duration, Instant};
 
 struct Args(HashMap<String, String>);
 impl Args {
@@ -33,8 +31,7 @@ impl Args {
         let mut i = 0;
         while i < v.len() {
             if let Some(k) = v[i].strip_prefix("--") {
-                let val = v.get(i + 1).cloned().unwrap_or_default();
-                m.insert(k.to_string(), val);
+                m.insert(k.to_string(), v.get(i + 1).cloned().unwrap_or_default());
                 i += 2;
             } else {
                 i += 1;
@@ -58,138 +55,95 @@ fn fail(msg: &str) -> ! {
     std::process::exit(1)
 }
 
-pub struct RefSource {
-    pub ffmpeg: String,
-    pub path: String,
-    pub fps: f64,
-    pub w: u32,
-    pub h: u32,
-    hw: AtomicBool,
-}
-
-impl RefSource {
-    fn from(a: &Args) -> RefSource {
-        RefSource {
-            ffmpeg: a.opt("ffmpeg", "/opt/homebrew/bin/ffmpeg"),
-            path: a.s("ref"),
-            fps: a.n("fps"),
-            w: a.n("width"),
-            h: a.n("height"),
-            hw: AtomicBool::new(true),
-        }
-    }
-
-    /// Referenz-Frame idx (0-basiert) als RGBA8 in Analysegröße. Dekodierung per ffmpeg,
-    /// wenn möglich hardwarebeschleunigt (VideoToolbox).
-    pub fn frame(&self, idx: i64) -> Result<Vec<u8>, String> {
-        let want = (self.w * self.h * 3) as usize;
-        for attempt in 0..2 {
-            let use_hw = self.hw.load(Ordering::Relaxed) && attempt == 0;
-            let ss = ((idx as f64 - 0.25) / self.fps).max(0.0);
-            let mut cmd = Command::new(&self.ffmpeg);
-            cmd.args(["-v", "error", "-nostdin"]);
-            if use_hw {
-                cmd.args(["-hwaccel", "videotoolbox"]);
-            }
-            cmd.args(["-ss", &format!("{ss:.6}"), "-i", &self.path, "-frames:v", "1", "-vf",
-                &format!("scale={}:{}:flags=area,format=rgb24", self.w, self.h), "-f", "rawvideo", "-"]);
-            let out = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).output()
-                .map_err(|e| format!("ffmpeg nicht startbar: {e}"))?;
-            if out.stdout.len() == want {
-                let mut rgba = Vec::with_capacity(want / 3 * 4);
-                for px in out.stdout.chunks_exact(3) {
-                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                }
-                return Ok(rgba);
-            }
-            if use_hw {
-                self.hw.store(false, Ordering::Relaxed);   // ohne Hardware-Dekodierung erneut
-                continue;
-            }
-            return Err(format!("Referenz-Frame {idx} nicht lesbar: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        unreachable!()
-    }
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
 }
 
 pub fn load_still(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
-    let mut bytes = Vec::new();
-    fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let img = image::load_from_memory(&bytes).map_err(|e| format!("{}: {e}", path.display()))?.to_rgba8();
     let (w, h) = img.dimensions();
     Ok((img.into_raw(), w, h))
+}
+
+struct Engine {
+    gpu: gpu::Gpu,
+    refs: RefPool,
+    ref_start: i64,
+    w: u32,
+    h: u32,
+}
+
+impl Engine {
+    fn from(a: &Args, readers: usize) -> Engine {
+        let (w, h) = (a.n("width"), a.n("height"));
+        Engine {
+            gpu: gpu::Gpu::new().unwrap_or_else(|e| fail(&e)),
+            refs: RefPool::new(a.opt("ffmpeg", "/opt/homebrew/bin/ffmpeg"), a.s("ref"), a.n("fps"), w, h, readers),
+            ref_start: a.n("ref-start"),
+            w,
+            h,
+        }
+    }
+
+    /// Ein Frame: Ergebniszeile "<frame> <sim> <ms_bild> <ms_ref> <ms_gpu> <ms_metrik>"
+    fn compare(&self, still: &Path, frame: i64) -> Result<String, String> {
+        let t = Instant::now();
+        let (rgba, sw, sh) = load_still(still)?;
+        let t_still = ms(t);
+        let t = Instant::now();
+        let reference = self.refs.frame(frame - self.ref_start)?;
+        let t_ref = ms(t);
+        let t = Instant::now();
+        let (a, b) = self.gpu.lumas(&rgba, sw, sh, &reference, self.w, self.h);
+        let t_gpu = ms(t);
+        let t = Instant::now();
+        let sim = metric::similarity(&a, &b);
+        let t_metric = ms(t);
+        Ok(format!("{frame} {sim:.3} {t_still:.1} {t_ref:.1} {t_gpu:.1} {t_metric:.1}\n"))
+    }
 }
 
 pub fn still_path(dir: &Path, frame: i64) -> PathBuf {
     dir.join(format!("cf_{frame:08}.jpg"))
 }
 
-/// Kennzahlen eines Frames nach Abzug des Grundrauschens: (Mittelwert, Maximum) der Blöcke
-pub fn stats(blocks: &[f32], floor: &[f32]) -> (f32, f32) {
-    let mut sum = 0.0;
-    let mut max: f32 = 0.0;
-    for (b, f) in blocks.iter().zip(floor.iter()) {
-        let v = (b - f).max(0.0);
-        sum += v;
-        max = max.max(v);
-    }
-    (sum / blocks.len().max(1) as f32, max)
-}
-
-pub fn read_floats(path: &Path) -> Result<Vec<f32>, String> {
-    let s = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    s.split_whitespace().map(|t| t.parse::<f32>().map_err(|e| e.to_string())).collect()
-}
-
-fn watch(a: &Args) {
-    let dir = PathBuf::from(a.s("dir"));
-    let calib = PathBuf::from(a.s("calib"));
-    let ref_start: i64 = a.n("ref-start");
-    let workers: usize = a.opt("workers", "1").parse().unwrap_or(1).clamp(1, 32);
-    let lut_v = read_floats(&calib.join("lut.txt")).unwrap_or_else(|e| fail(&e));
-    let floor = Arc::new(read_floats(&calib.join("floor.txt")).unwrap_or_else(|e| fail(&e)));
-    if lut_v.len() != 256 || floor.len() != (BW * BH) as usize {
-        fail("Kalibrierdaten unvollständig");
-    }
-    let mut lut = [0f32; 256];
-    lut.copy_from_slice(&lut_v);
-    let gpu = Arc::new(gpu::Gpu::new().unwrap_or_else(|e| fail(&e)));
-    let src = Arc::new(RefSource::from(a));
+fn run_pool(engine: Arc<Engine>, dir: PathBuf, workers: usize, frames: Option<Vec<i64>>, delete: bool) {
     let results = Arc::new(Mutex::new(
         fs::OpenOptions::new().create(true).append(true).open(dir.join("results.txt")).unwrap_or_else(|e| fail(&e.to_string())),
     ));
     let queue: Arc<Mutex<VecDeque<i64>>> = Arc::new(Mutex::new(VecDeque::new()));
     let busy = Arc::new(Mutex::new(0usize));
     let abort = Arc::new(AtomicBool::new(false));
-
     let mut handles = Vec::new();
     for _ in 0..workers {
-        let (q, gpu, src, res, floor, busy, abort, dir) =
-            (queue.clone(), gpu.clone(), src.clone(), results.clone(), floor.clone(), busy.clone(), abort.clone(), dir.clone());
+        let (q, eng, res, busy, abort, dir) = (queue.clone(), engine.clone(), results.clone(), busy.clone(), abort.clone(), dir.clone());
         handles.push(thread::spawn(move || loop {
             if abort.load(Ordering::Relaxed) {
                 return;
             }
-            let job = { q.lock().unwrap().pop_front() };
+            let job = {
+                let mut q = q.lock().unwrap();
+                let j = q.pop_front();
+                if j.is_some() {
+                    *busy.lock().unwrap() += 1;
+                }
+                j
+            };
             let Some(frame) = job else {
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(2));
                 continue;
             };
             if frame < 0 {
-                return; // Ende-Signal
+                *busy.lock().unwrap() -= 1;
+                return;
             }
-            *busy.lock().unwrap() += 1;
-            let line = (|| -> Result<String, String> {
-                let still = still_path(&dir, frame);
-                let (rgba, sw, sh) = load_still(&still)?;
-                let reference = src.frame(frame - ref_start)?;
-                let c = gpu.compare(&rgba, sw, sh, &reference, src.w, src.h, Some(&lut), BW, BH, false);
-                let (avg, max) = stats(&c.blocks, &floor);
+            let still = still_path(&dir, frame);
+            let line = eng.compare(&still, frame).unwrap_or_else(|e| format!("{frame} ERR {}\n", e.replace('\n', " ")));
+            if delete {
                 let _ = fs::remove_file(&still);
-                Ok(format!("{frame} {avg:.4} {max:.4}\n"))
-            })()
-            .unwrap_or_else(|e| format!("{frame} ERR {}\n", e.replace('\n', " ")));
-            let _ = fs::remove_file(dir.join(format!("cf_{frame:08}.ready")));
+                let _ = fs::remove_file(dir.join(format!("cf_{frame:08}.ready")));
+            }
             {
                 let mut f = res.lock().unwrap();
                 let _ = f.write_all(line.as_bytes());
@@ -199,38 +153,38 @@ fn watch(a: &Args) {
         }));
     }
 
-    let mut seen: HashSet<i64> = HashSet::new();
-    loop {
-        if dir.join("ABORT").exists() {
-            abort.store(true, Ordering::Relaxed);
-            break;
+    if let Some(list) = frames {
+        // bench: feste Liste
+        queue.lock().unwrap().extend(list);
+        while !(queue.lock().unwrap().is_empty() && *busy.lock().unwrap() == 0) {
+            thread::sleep(Duration::from_millis(2));
         }
-        if let Ok(rd) = fs::read_dir(&dir) {
-            let mut fresh: Vec<i64> = rd
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let n = e.file_name().to_string_lossy().to_string();
-                    n.strip_prefix("cf_")?.strip_suffix(".ready")?.parse::<i64>().ok()
-                })
-                .filter(|f| !seen.contains(f))
-                .collect();
-            fresh.sort();
-            let mut q = queue.lock().unwrap();
-            for f in fresh {
-                seen.insert(f);
-                q.push_back(f);
-            }
-        }
-        let idle = queue.lock().unwrap().is_empty() && *busy.lock().unwrap() == 0;
-        if idle && dir.join("STOP").exists() {
-            // Ein letzter Blick, ob noch etwas angekommen ist
-            let more = fs::read_dir(&dir).map(|rd| rd.filter_map(|e| e.ok())
-                .any(|e| e.file_name().to_string_lossy().ends_with(".ready"))).unwrap_or(false);
-            if !more {
+    } else {
+        let mut seen: HashSet<i64> = HashSet::new();
+        loop {
+            if dir.join("ABORT").exists() || !dir.exists() {
+                abort.store(true, Ordering::Relaxed);
                 break;
             }
+            if let Ok(rd) = fs::read_dir(&dir) {
+                let mut fresh: Vec<i64> = rd
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| e.file_name().to_string_lossy().strip_prefix("cf_")?.strip_suffix(".ready")?.parse::<i64>().ok())
+                    .filter(|f| !seen.contains(f))
+                    .collect();
+                fresh.sort();
+                let mut q = queue.lock().unwrap();
+                for f in fresh {
+                    seen.insert(f);
+                    q.push_back(f);
+                }
+            }
+            let idle = queue.lock().unwrap().is_empty() && *busy.lock().unwrap() == 0;
+            if idle && dir.join("STOP").exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(3));
         }
-        thread::sleep(Duration::from_millis(20));
     }
     {
         let mut q = queue.lock().unwrap();
@@ -248,12 +202,31 @@ fn main() {
     let cmd = argv.get(1).map(String::as_str).unwrap_or("");
     let a = Args::parse(&argv[2.min(argv.len())..]);
     match cmd {
-        "calibrate" => calib::run(&a.0).unwrap_or_else(|e| fail(&e)),
-        "watch" => watch(&a),
+        "watch" => {
+            let workers: usize = a.opt("workers", "1").parse().unwrap_or(1).clamp(1, 32);
+            let engine = Arc::new(Engine::from(&a, workers));
+            run_pool(engine, PathBuf::from(a.s("dir")), workers, None, true);
+        }
+        "bench" => {
+            let workers: usize = a.opt("workers", "1").parse().unwrap_or(1).clamp(1, 32);
+            let engine = Arc::new(Engine::from(&a, workers));
+            let (first, count): (i64, i64) = (a.n("first"), a.n("count"));
+            let t = Instant::now();
+            run_pool(engine, PathBuf::from(a.s("dir")), workers, Some((first..first + count).collect()), false);
+            let secs = t.elapsed().as_secs_f64();
+            println!("{count} Frames, {workers} Worker: {secs:.2} s = {:.1} fps", count as f64 / secs);
+        }
+        "check" => {
+            let engine = Engine::from(&a, 1);
+            match engine.compare(Path::new(&a.s("still")), a.n("frame")) {
+                Ok(l) => print!("{l}"),
+                Err(e) => fail(&e),
+            }
+        }
         "info" => match gpu::Gpu::new() {
             Ok(g) => println!("GPU: {}", g.adapter_name),
             Err(e) => fail(&e),
         },
-        _ => fail("Befehl: calibrate | watch | info"),
+        _ => fail("Befehl: watch | check | bench | info"),
     }
 }

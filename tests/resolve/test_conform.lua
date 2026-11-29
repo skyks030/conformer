@@ -1,156 +1,114 @@
--- Conform-Prüfung Ende-zu-Ende im echten Resolve (ohne Rendern, Viewer + GPU-Engine).
---
--- Kamera-Clip: 10 s testsrc2 (1280x720, 24 fps). Timeline ab 01:00:00:00 aus 3 Shots:
---   Shot 1: 86400–86499 · Shot 2: 86500–86523 · Shot 3: 86524–86639
--- Offline-Referenz: beginnt 2 s früher (00:59:58:00), anders gegradet, stark komprimiert,
--- Burn-in-Balken – und in Shot 2 ein FALSCHER SHOT (Farbbalken).
--- Das Projekt "Conformer Testprojekt" bleibt danach geöffnet.
+-- Conform-Prüfung Ende-zu-Ende im echten Resolve.
+-- Nutzt das vorhandene "Conformer Testprojekt" (Timeline "Kinofilm Conform" mit
+-- VERKNÜPFTER Offline-Referenz). Die Verknüpfung lässt sich nur in der Resolve-
+-- Oberfläche setzen – deshalb wird das Projekt NIE neu angelegt und bleibt geöffnet.
+-- Timeline: 3 Shots (86400–86499, 86500–86523, 86524–86639); in der Referenz ist
+-- Shot 2 ein falscher Shot (Farbbalken).
 local resolve = Resolve and Resolve() or bmd.scriptapp("Resolve")
 if not resolve then T.it("Resolve erreichbar", function() T.ok(false) end) return end
 local W = dofile(T.REPO .. "/tests/lib/window.lua")
 local expect = W.expect
 
-local FF = "/opt/homebrew/bin/ffmpeg"
-for _, c in ipairs({ os.getenv("CONFORMER_FFMPEG") or "", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg" }) do
-  if c ~= "" and T.read(c) then FF = c break end
+local pm = resolve:GetProjectManager()
+T.suite("Testprojekt")
+local project = pm:GetCurrentProject()
+if not project or project:GetName() ~= "Conformer Testprojekt" then
+  pm:SaveProject()
+  project = pm:LoadProject("Conformer Testprojekt")
+end
+T.it("'Conformer Testprojekt' geöffnet", function() T.ok(project, "Projekt fehlt") end)
+if not project then return end
+local tl
+for i = 1, project:GetTimelineCount() do
+  local t = project:GetTimelineByIndex(i)
+  if t:GetName() == "Kinofilm Conform" then tl = t end
+end
+T.it("Timeline 'Kinofilm Conform' mit 3 Shots", function()
+  T.ok(tl, "Timeline fehlt"); project:SetCurrentTimeline(tl)
+  T.eq(#(tl:GetItemListInTrack("video", 1) or {}), 3)
+end)
+if not tl then return end
+resolve:OpenPage("edit")
+
+local root = T.tmpdir("conform") .. "/Conformer it's"
+T.sh("mkdir -p " .. T.q(root))
+local jobs_before = #(project:GetRenderJobList() or {})
+local sims, speed = {}, {}
+local function work_dirs() return T.sh("ls " .. T.q(root .. "/cache") .. " 2>/dev/null | grep -v '^latest' | tr '\\n' ' '"):gsub("%s+$", "") end
+local function helpers() return tonumber(T.sh("pgrep -f 'conformer-engine (watch|check)|bin/mover.lua' | wc -l")) or 0 end
+local function check_at(tcode, key)
+  return { name = "Check Current Frame bei " .. tcode, ticks = 30,
+    act = function(h) tl:SetCurrentTimecode(tcode); h.items.Check:Click() end,
+    check = function(h)
+      if h.state.check then return "läuft" end
+      sims[key] = h.state.last_check
+      return expect(h.state.last_check and h.items.CheckResult.Text:find("Übereinstimmung", 1, true), h.items.CheckResult.Text .. " / " .. h.items.Status.Text) end }
+end
+local function run_to_end(label, key)
+  return { name = label, ticks = 300,
+    act = function(h) tl:SetCurrentTimecode("01:00:01:00"); h.items.Start:Click() end,
+    check = function(h)
+      if h.state.job then return "läuft noch" end
+      local j = h.state.last_job
+      if j then speed[key] = j:progress() end
+      return expect(j and j.state == "done", h.items.Status.Text) end }
 end
 
-T.suite("Testmaterial (dauerhaft in ~/Movies/Conformer-Testmaterial)")
-local media = os.getenv("HOME") .. "/Movies/Conformer-Testmaterial"
-T.sh("mkdir -p " .. T.q(media))
-local cam, ref = media .. "/A001_C001.mov", media .. "/Offline_Ref_Avid.mp4"
-T.it("Kamera-Clip", function()
-  if not T.read(cam) then
-    T.sh(string.format("%s -v error -y -f lavfi -i testsrc2=size=1280x720:rate=24:duration=10 -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le %s",
-      T.q(FF), T.q(cam)))
+local steps = {
+  { name = "verknüpfte Offline-Referenz automatisch erkannt", ticks = 10, check = function(h)
+      return expect(h.session.ref and h.session.ref.name == "Offline_Ref_Avid.mp4", h.items.Info.Text) end },
+  { name = "Bedienelemente bereit", check = function(h)
+      return expect(h.items.Check.Enabled and h.items.Start.Enabled, h.items.Status.Text) end },
+  check_at("01:00:00:10", "match"),
+  check_at("01:00:04:10", "wrong"),
+  { name = "passender Frame stimmt deutlich besser überein als der falsche", check = function()
+      return expect(sims.match and sims.wrong and sims.match > sims.wrong + 5, tostring(sims.match) .. " vs " .. tostring(sims.wrong)) end },
+  { name = "Schwelle zwischen beide Werte setzen", act = function(h)
+      h.items.Threshold.Value = math.floor((sims.match + sims.wrong) / 2 * 10) end,
+    check = function(h) return expect(math.abs(h.settings.threshold - (sims.match + sims.wrong) / 2) < 0.2, h.settings.threshold) end },
+  { name = "Modus Shots, 1 Operation", act = function(h) h.items.Mode.CurrentIndex = 0; h.items.Workers.Value = 1 end,
+    check = function(h) return expect(h.settings.mode == "shots" and h.settings.workers == 1, h.settings.mode) end },
+  run_to_end("Start Comparison (Shots) läuft durch", "shots"),
+  { name = "Shots: genau der falsche Shot 86500–86523", check = function(h)
+      local r = h.state.ranges[1]
+      return expect(#h.state.ranges == 1 and r.first == 86500 and r.last == 86523, #h.state.ranges .. " Bereiche") end },
+  { name = "Geschwindigkeit wird angezeigt (fps + Zeitaufteilung)", check = function(h)
+      return expect(h.items.BarInfo.Text:find("fps", 1, true) and h.items.BarInfo.Text:find("Playhead", 1, true), h.items.BarInfo.Text) end },
+  { name = "Schnellweg aktiv (Playhead-Helfer)", check = function()
+      return expect(speed.shots and speed.shots.fast and not speed.shots.fallback, "langsamer Modus") end },
+  { name = "Modus Jeder Frame, 4 Operationen", act = function(h) h.items.Mode.CurrentIndex = 1; h.items.Workers.Value = 4 end,
+    check = function(h) return expect(h.settings.mode == "all" and h.settings.workers == 4, h.settings.mode) end },
+  run_to_end("Start Comparison (jeder Frame) läuft durch", "all"),
+  { name = "Jeder Frame: Abweichung genau 86500–86523", check = function(h)
+      local d = {}
+      for _, r in ipairs(h.state.ranges) do d[#d + 1] = r.first .. "-" .. r.last end
+      local r = h.state.ranges[1]
+      return expect(#h.state.ranges == 1 and r.first == 86500 and r.last == 86523, table.concat(d, ", ")) end },
+  { name = "kein Render-Job, Playhead zurück, aufgeräumt", ticks = 10, check = function()
+      return expect(#(project:GetRenderJobList() or {}) == jobs_before and tl:GetCurrentTimecode() == "01:00:01:00"
+        and work_dirs() == "" and helpers() == 0,
+        string.format("Jobs %d, TC %s, Ordner %s, Hilfsprozesse %d", #(project:GetRenderJobList() or {}), tl:GetCurrentTimecode(), work_dirs(), helpers())) end },
+  { name = "Lauf startet erneut", ticks = 30, act = function(h) h.items.Start:Click() end,
+    check = function(h) return expect(h.state.job and h.state.job.compared >= 5, "noch keine 5 Frames") end },
+  { name = "Cancel greift sofort", ticks = 6, act = function(h) h.items.Cancel:Click() end,
+    check = function(h) return expect(h.state.job == nil, "läuft noch") end },
+  { name = "nach Cancel: aufgeräumt, Hilfsprozesse beendet", ticks = 10, check = function()
+      return expect(work_dirs() == "" and helpers() == 0, work_dirs() .. " Ordner, " .. helpers() .. " Prozesse") end },
+  { name = "Einstellungen zurück (Shots, 1 Operation)", act = function(h) h.items.Mode.CurrentIndex = 0; h.items.Workers.Value = 1 end,
+    check = function(h) return expect(h.settings.mode == "shots", h.settings.mode) end },
+}
+
+T.suite("Conform im Plugin-Fenster")
+W.run(T, resolve, { root = root, overrides = { api_base = os.getenv("FAKE_API") or "http://127.0.0.1:1", github_repo = "test/same" }, steps = steps })
+
+T.suite("Messwerte")
+T.it("Bericht", function()
+  print(string.format("          Check: passend %.2f %% · falscher Shot %.2f %%", sims.match or -1, sims.wrong or -1))
+  for _, k in ipairs({ "shots", "all" }) do
+    local p = speed[k]
+    if p then
+      print(string.format("          %-5s: %d Frames, %.1f fps · Playhead %.0f ms · Export %.0f ms · Engine Bild %.1f · Ref %.1f · GPU %.1f · Metrik %.1f ms",
+        k, p.compared, p.fps, p.ms_playhead, p.ms_export, p.ms_still, p.ms_ref, p.ms_gpu, p.ms_metric))
+    end
   end
-  T.ok(T.read(cam), "nicht erzeugt")
 end)
-T.it("Offline-Referenz mit falschem Shot", function()
-  if not T.read(ref) then
-    T.sh(string.format("%s -v error -y -f lavfi -i testsrc2=size=1280x720:rate=24:duration=2 -f lavfi -i smptehdbars=size=1280x720:rate=24:duration=1 -i %s " ..
-      "-filter_complex '[2:v]trim=end_frame=100,setpts=N/24/TB[a];[1:v]setpts=N/24/TB[b];[2:v]trim=start_frame=124,setpts=N/24/TB[c];" ..
-      "[0:v]setpts=N/24/TB[lead];[lead][a][b][c]concat=n=4,eq=contrast=1.25:brightness=0.06:saturation=0.6:gamma=1.3," ..
-      "drawbox=x=0:y=660:w=1280:h=60:color=black:t=fill' -c:v libx264 -crf 30 -pix_fmt yuv420p -timecode 00:59:58:00 %s",
-      T.q(FF), T.q(cam), T.q(ref)))
-  end
-  T.ok(T.read(ref), "nicht erzeugt")
-end)
-
-local project = W.test_project(resolve, "Conformer Testprojekt")
-T.it("Testprojekt angelegt", function() T.ok(project) end)
-if not project then return end
-
-local ok_all, err_all = xpcall(function()
-  local mp = project:GetMediaPool()
-  local imported = mp:ImportMedia({ cam, ref }) or {}
-  local cam_item
-  for _, it in ipairs(imported) do if it:GetName():find("A001") then cam_item = it end end
-  local tl = mp:CreateEmptyTimeline("Kinofilm Conform")
-  project:SetCurrentTimeline(tl)
-  mp:AppendToTimeline({
-    { mediaPoolItem = cam_item, startFrame = 0, endFrame = 100 },     -- endFrame ist exklusiv
-    { mediaPoolItem = cam_item, startFrame = 100, endFrame = 124 },
-    { mediaPoolItem = cam_item, startFrame = 124, endFrame = 240 },
-  })
-  resolve:OpenPage("edit")
-
-  T.suite("Vorbereitung")
-  T.it("Timeline: 3 Shots, 240 Frames ab 01:00:00:00", function()
-    T.eq(#(tl:GetItemListInTrack("video", 1) or {}), 3); T.eq(tl:GetStartTimecode(), "01:00:00:00")
-    T.eq(tl:GetEndFrame() - tl:GetStartFrame(), 240)
-  end)
-  T.it("Resolve liest Start-TC der Referenz", function()
-    local r
-    for _, it in ipairs(imported) do if it:GetName():find("Offline") then r = it end end
-    T.eq(r:GetClipProperty("Start TC"), "00:59:58:00")
-  end)
-
-  local root = T.tmpdir("conform") .. "/Conformer it's"
-  T.sh("mkdir -p " .. T.q(root))
-  local jobs_before = #(project:GetRenderJobList() or {})
-  local ticks_during, t_start, t_end = 0, nil, nil
-  local seen = {}
-  local function work_dirs() return T.sh("ls -d " .. T.q(root .. "/cache") .. "/job-* " .. T.q(root .. "/cache") .. "/calib-* 2>/dev/null | wc -l"):gsub("%s", "") end
-  local function engines() return tonumber(T.sh("pgrep -f 'conformer-engine (watch|calibrate)' | wc -l")) or 0 end
-
-  T.suite("Conform-Ablauf im Plugin-Fenster")
-  W.run(T, resolve, {
-    root = root, overrides = { api_base = os.getenv("FAKE_API") or "http://127.0.0.1:1", github_repo = "test/same" },
-    each_tick = function(_, h)
-      if h.state.job then
-        ticks_during = ticks_during + 1
-        if h.items.Bar.Text:find("Frames") then seen.bar = h.items.Bar.Text end
-        if h.items.BarInfo.Text:find("Shot") then seen.info = h.items.BarInfo.Text end
-      end
-    end,
-    steps = {
-      { name = "Offline-Referenz automatisch erkannt", ticks = 10, check = function(h)
-          return expect(h.session.ref and h.session.ref.name == "Offline_Ref_Avid.mp4", h.items.RefCombo.CurrentText) end },
-      { name = "Prüfplan: 3 Shots, 9 Frames, Standard 1 Operation", check = function(h)
-          return expect(h.items.PlanInfo.Text:find("9 Frames", 1, true) and h.items.PlanInfo.Text:find("3 Shots", 1, true)
-            and h.items.Workers.Value == 1, h.items.PlanInfo.Text) end },
-      { name = "ohne Kalibrierung: Start gesperrt", check = function(h)
-          return expect(not h.items.Start.Enabled and h.items.Calibrate.Enabled, h.items.Status.Text) end },
-      { name = "Calibrate Difference bei 01:00:00:10 (Viewer)", ticks = 120,
-        act = function(h) tl:SetCurrentTimecode("01:00:00:10"); h.items.Calibrate:Click() end,
-        check = function(h) return expect(h.state.calibration == nil and h.session.calib ~= nil, h.items.Status.Text) end },
-      { name = "Kalibrierung plausibel", check = function(h)
-          local c = h.session.calib
-          return expect(c and not c.suspicious and c.diff_after < c.diff_before, h.items.CalibInfo.Text) end },
-      { name = "Kalibrier-Bilder gelöscht, Playhead zurück", check = function()
-          return expect(work_dirs() == "0" and tl:GetCurrentTimecode() == "01:00:00:10", work_dirs() .. " / " .. tl:GetCurrentTimecode()) end },
-      { name = "Start Comparison (Shots) läuft bis zum Ende", ticks = 240,
-        act = function(h) t_start = os.time(); tl:SetCurrentTimecode("01:00:01:00"); h.items.Start:Click() end,
-        check = function(h)
-          if h.state.job then return "läuft noch" end
-          t_end = os.time()
-          return expect(h.state.last_job and h.state.last_job.state == "done", h.items.Status.Text) end },
-      { name = "genau der falsche Shot gemeldet (86500–86523)", check = function(h)
-          local d = {}
-          for _, r in ipairs(h.state.ranges) do d[#d + 1] = r.first .. "-" .. r.last end
-          local r = h.state.ranges[1]
-          return expect(#h.state.ranges == 1 and r.first == 86500 and r.last == 86523, table.concat(d, ", ")) end },
-      { name = "Ergebnisliste zeigt Timecode", check = function(h)
-          local it = h.tree:TopLevelItem(0)
-          return expect(it and it.Text[1] == "01:00:04:04", it and it.Text[1]) end },
-      { name = "kein Render-Job angelegt", check = function()
-          return expect(#(project:GetRenderJobList() or {}) == jobs_before, #(project:GetRenderJobList() or {})) end },
-      { name = "Playhead zurück auf Startposition, Edit-Seite", check = function()
-          return expect(tl:GetCurrentTimecode() == "01:00:01:00" and resolve:GetCurrentPage() == "edit",
-            tl:GetCurrentTimecode() .. " / " .. resolve:GetCurrentPage()) end },
-      { name = "alle Viewer-Bilder gelöscht, Engine beendet", ticks = 10, check = function()
-          return expect(work_dirs() == "0" and engines() == 0, work_dirs() .. " Ordner, " .. engines() .. " Engines") end },
-      { name = "Als Marker setzen", act = function(h) h.items.Markers:Click() end, check = function()
-          local n = 0
-          for _, m in pairs(tl:GetMarkers() or {}) do if m.customData == "conformer" then n = n + 1 end end
-          return expect(n == 1, n) end },
-      { name = "Marker entfernen", act = function(h) h.items.ClearMarkers:Click() end, check = function()
-          local n = 0
-          for _ in pairs(tl:GetMarkers() or {}) do n = n + 1 end
-          return expect(n == 0, n) end },
-      -- Jeder Frame, 2 parallele Operationen, Abbruch
-      { name = "Modus 'Jeder Frame' + 2 Operationen", act = function(h) h.items.Mode.CurrentIndex = 1; h.items.Workers.Value = 2 end,
-        check = function(h) return expect(h.items.PlanInfo.Text:find("240 Frames", 1, true) and h.settings.workers == 2, h.items.PlanInfo.Text) end },
-      { name = "Lauf startet (jeder Frame)", ticks = 30, act = function(h) h.items.Start:Click() end,
-        check = function(h) return expect(h.state.job and h.state.job.compared >= 3, "noch keine 3 Frames") end },
-      { name = "Cancel greift während des Laufs", ticks = 10, act = function(h) h.items.Cancel:Click() end,
-        check = function(h) return expect(h.state.job == nil, "läuft noch") end },
-      { name = "nach Cancel: Bilder gelöscht, Engine beendet, Buttons bereit", ticks = 10, check = function(h)
-          return expect(work_dirs() == "0" and engines() == 0 and h.items.Start.Enabled and not h.items.Cancel.Enabled,
-            work_dirs() .. " Ordner, " .. engines() .. " Engines") end },
-      { name = "zurück auf Shots", act = function(h) h.items.Mode.CurrentIndex = 0; h.items.Workers.Value = 1 end,
-        check = function(h) return expect(h.settings.mode == "shots", h.settings.mode) end },
-    } })
-
-  T.suite("Bedienbarkeit")
-  T.it("Fortschritt mit Frames und Shot-Anzeige", function() T.ok(seen.bar and seen.info, "nie gesehen") end)
-  T.it("Fenster blieb reaktionsfähig (≥ 1 Tick/s während des Laufs)", function()
-    T.ok(t_start and t_end, "keine Zeitmessung")
-    T.ok(ticks_during >= math.max(1, t_end - t_start), string.format("%d Ticks in %d s", ticks_during, t_end - t_start))
-  end)
-end, debug.traceback)
-
-T.suite("Abschluss")
-T.it("Ablauf ohne Abbruch", function() T.ok(ok_all, err_all) end)
--- Das Testprojekt bleibt absichtlich geöffnet (Timeline + Offline-Referenz zum Ausprobieren).

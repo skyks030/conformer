@@ -1,6 +1,6 @@
--- Hauptfenster: Conform-Prüfung der aktuellen Timeline gegen ihre
--- Offline-Referenz (Calibrate Difference → Start Comparison → Ergebnisse),
--- plus Update-Banner und Dev-Hot-Reload.
+-- Hauptfenster (bewusst schlicht):
+--   Timeline + verknüpfte Offline-Referenz · Check Current Frame · Schwelle 0–100 %
+--   · Prüfmodus + parallele Operationen · Start/Cancel · Fortschritt mit fps · Ergebnisse
 local M = {}
 
 local WIN_ID = "ConformerMain"
@@ -14,12 +14,25 @@ local function bar_style(frac)
     "stop:" .. b .. " #2a2a2a, stop:1 #2a2a2a); }"
 end
 
-local function html(s) return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
+-- Schwellen-Regler mit Markierung, wo der zuletzt geprüfte Frame liegt
+local function slider_style(mark)
+  local groove = "#3a3a3a"
+  if mark then
+    local p = math.max(0.004, math.min(0.996, mark))
+    groove = string.format("qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3a3a3a, stop:%.4f #3a3a3a, stop:%.4f #f0b030, " ..
+      "stop:%.4f #f0b030, stop:%.4f #3a3a3a, stop:1 #3a3a3a)", p - 0.004, p - 0.0039, p + 0.0039, p + 0.004)
+  end
+  return "QSlider::groove:horizontal { height: 10px; border-radius: 3px; background: " .. groove .. "; } " ..
+    "QSlider::handle:horizontal { background: #ddd; width: 12px; margin: -4px 0; border-radius: 6px; }"
+end
 
+local function html(s) return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
+local function pct(v) return (string.format("%.1f %%", v):gsub("%.", ",")) end
 local function fmt_int(n)
   local s = tostring(math.floor(n or 0))
   return (s:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", ""))
 end
+local function dec(v) return (string.format("%.1f", v or 0):gsub("%.", ",")) end
 
 function M.run(ctx)
   local util, storage, updater, config = ctx.util, ctx.storage, ctx.updater, ctx.config
@@ -30,10 +43,7 @@ function M.run(ctx)
   -- Nur ein Fenster gleichzeitig: bei erneutem Menüaufruf vorhandenes nach vorn holen.
   if ctx.reloads == 0 then
     local existing = ui:FindWindow(WIN_ID)
-    if existing then
-      existing:Show(); existing:Raise()
-      return "quit"
-    end
+    if existing then existing:Show(); existing:Raise(); return "quit" end
   end
 
   local Session = ctx.import("lib/conform/session")
@@ -41,23 +51,16 @@ function M.run(ctx)
   local tc = session.tc
 
   local settings = storage.load("settings", {})
-  local saved_results = storage.load("results", {})       -- [timeline_id] = { ranges, level, date }
-  settings.sensitivity = settings.sensitivity or 5
-  settings.workers = settings.workers or 1          -- parallele Operationen (Standard: 1)
-  settings.mode = settings.mode or "shots"
+  local saved_results = storage.load("results", {})       -- [timeline_id] = { ranges, threshold, date }
+  settings.threshold = tonumber(settings.threshold) or 95.0
+  settings.workers = settings.workers or 1
+  settings.mode = (settings.mode == "all") and "all" or "shots"
 
   local title = "Conformer v" .. ctx.version .. (ctx.dev and "  [DEV]" or "")
-  local geo = settings.geometry or { 200, 160, 620, 640 }
-
   local win = disp:AddWindow({
-    ID = WIN_ID, WindowTitle = title, Geometry = geo,
+    ID = WIN_ID, WindowTitle = title, Geometry = settings.geometry or { 200, 160, 560, 560 },
     Events = { Close = true, Resize = true, Move = true },
   }, ui:VGroup{ Spacing = 6,
-    ui:HGroup{ Weight = 0,
-      ui:Label{ ID = "Header", Text = "<b>Conformer</b> – Offline-Referenz-Abgleich", Weight = 1 },
-      ui:Label{ ID = "Version", Text = "v" .. ctx.version .. (ctx.dev and " · DEV (Hot-Reload aktiv)" or ""),
-                Alignment = { AlignRight = true }, Weight = 0 },
-    },
     -- Update-Banner (versteckt, bis ein Update gefunden wurde)
     ui:VGroup{ ID = "UpdateBox", Weight = 0, Hidden = true,
       ui:Label{ ID = "UpdateText", Text = "", WordWrap = true,
@@ -68,40 +71,29 @@ function M.run(ctx)
         ui:Button{ ID = "UpdateSkip", Text = "Diese Version überspringen" },
       },
     },
-    ui:Label{ ID = "Context", Text = "…", WordWrap = true, Weight = 0 },
+    ui:Label{ ID = "Info", Text = "…", WordWrap = true, Weight = 0 },
     ui:HGroup{ Weight = 0,
-      ui:Label{ Text = "Offline-Referenz:", Weight = 0 },
-      ui:ComboBox{ ID = "RefCombo", Weight = 1 },
-      ui:Button{ ID = "RefReload", Text = "↻", Weight = 0, ToolTip = "Media Pool neu durchsuchen" },
-    },
-    ui:Label{ ID = "RefInfo", Text = "", WordWrap = true, Weight = 0, StyleSheet = "QLabel { color: #aaa; }" },
-    ui:HGroup{ Weight = 0,
-      ui:Button{ ID = "Calibrate", Text = "Calibrate Difference", Weight = 0,
-                 ToolTip = "Playhead an eine Stelle setzen, an der Timeline und Offline-Referenz in den nächsten 16 Frames identisch sind" },
-      ui:Label{ ID = "CalibInfo", Text = "", WordWrap = true, Weight = 1 },
+      ui:Button{ ID = "Check", Text = "Check Current Frame", Weight = 0 },
+      ui:Label{ ID = "CheckResult", Text = "", Weight = 1 },
     },
     ui:HGroup{ Weight = 0,
-      ui:Label{ Text = "Empfindlichkeit:", Weight = 0 },
-      ui:Slider{ ID = "Sens", Minimum = 1, Maximum = 9, Value = settings.sensitivity, Orientation = "Horizontal",
-                 Weight = 1, Events = { ValueChanged = true } },
-      ui:Label{ ID = "SensText", Text = "", Weight = 0, MinimumSize = { 70, 0 } },
+      ui:Label{ Text = "Markieren unter", Weight = 0 },
+      ui:Slider{ ID = "Threshold", Minimum = 0, Maximum = 1000, Value = math.floor(settings.threshold * 10 + 0.5),
+                 Orientation = "Horizontal", Weight = 1, Events = { ValueChanged = true }, StyleSheet = slider_style(nil) },
+      ui:Label{ ID = "ThresholdText", Text = "", Weight = 0, MinimumSize = { 60, 0 } },
     },
     ui:HGroup{ Weight = 0,
-      ui:Label{ Text = "Prüfen:", Weight = 0 },
       ui:ComboBox{ ID = "Mode", Weight = 1 },
-      ui:Label{ Text = "Parallele Operationen:", Weight = 0 },
-      ui:SpinBox{ ID = "Workers", Minimum = 1, Maximum = 16, Value = settings.workers, Weight = 0,
-                  Events = { ValueChanged = true },
-                  ToolTip = "Wie viele Frames die GPU-Engine gleichzeitig berechnet. Das Holen der Viewer-Bilder aus Resolve bleibt seriell." },
+      ui:Label{ Text = "Parallel:", Weight = 0 },
+      ui:SpinBox{ ID = "Workers", Minimum = 1, Maximum = 16, Value = settings.workers, Weight = 0, Events = { ValueChanged = true },
+                  ToolTip = "Wie viele Frames die GPU-Engine gleichzeitig berechnet" },
     },
-    ui:Label{ ID = "PlanInfo", Text = "", Weight = 0, StyleSheet = "QLabel { color: #aaa; }" },
     ui:HGroup{ Weight = 0,
       ui:Button{ ID = "Start", Text = "Start Comparison", Weight = 1 },
       ui:Button{ ID = "Cancel", Text = "Cancel", Weight = 0, Enabled = false },
     },
-    ui:Label{ ID = "Bar", Text = "Bereit", Alignment = { AlignHCenter = true, AlignVCenter = true },
-              Weight = 0, StyleSheet = bar_style(0) },
-    ui:Label{ ID = "BarInfo", Text = "", Weight = 0, StyleSheet = "QLabel { color: #aaa; }" },
+    ui:Label{ ID = "Bar", Text = "Bereit", Alignment = { AlignHCenter = true, AlignVCenter = true }, Weight = 0, StyleSheet = bar_style(0) },
+    ui:Label{ ID = "BarInfo", Text = "", Weight = 0, WordWrap = true, StyleSheet = "QLabel { color: #aaa; }" },
     ui:Tree{ ID = "Results", Weight = 1, RootIsDecorated = false, AlternatingRowColors = true,
              SelectionMode = "SingleSelection", Events = { ItemClicked = true, ItemDoubleClicked = true } },
     ui:HGroup{ Weight = 0,
@@ -115,27 +107,19 @@ function M.run(ctx)
   local items = win:GetItems()
   local tree = items.Results
   local hdr = tree:NewItem()
-  hdr.Text[0] = "#"; hdr.Text[1] = "TC In"; hdr.Text[2] = "TC Out"; hdr.Text[3] = "Frames"; hdr.Text[4] = "Stärke"
+  hdr.Text[0] = "#"; hdr.Text[1] = "TC In"; hdr.Text[2] = "TC Out"; hdr.Text[3] = "Frames"; hdr.Text[4] = "Übereinstimmung"
   tree:SetHeaderItem(hdr)
   tree.ColumnCount = 5
-  tree.ColumnWidth[0] = 40; tree.ColumnWidth[1] = 110; tree.ColumnWidth[2] = 110; tree.ColumnWidth[3] = 70
-
-  items.Mode:AddItem("Shots – Anfang, Mitte, Ende je Shot (empfohlen)")
-  items.Mode:AddItem("Jeder Frame")
+  tree.ColumnWidth[0] = 40; tree.ColumnWidth[1] = 105; tree.ColumnWidth[2] = 105; tree.ColumnWidth[3] = 65
+  items.Mode:AddItem("Shots prüfen (Anfang, Mitte, Ende)")
+  items.Mode:AddItem("Jeden Frame prüfen")
   items.Mode.CurrentIndex = settings.mode == "all" and 1 or 0
 
-  local state = {
-    result = "quit", ticks = 0, update_info = nil, dev_sig = nil, pending_reload = false,
-    building = false, calibration = nil, job = nil, ranges = {}, last_job = nil,
-  }
+  local state = { result = "quit", ticks = 0, ranges = {}, job = nil, last_job = nil, check = nil, last_check = nil }
 
   local function set_status(s) items.Status.Text = s end
-  local function busy() return state.job ~= nil or state.calibration ~= nil end
-
-  local function set_bar(frac, text)
-    items.Bar.StyleSheet = bar_style(frac)
-    items.Bar.Text = text
-  end
+  local function busy() return state.job ~= nil or state.check ~= nil end
+  local function set_bar(frac, text) items.Bar.StyleSheet = bar_style(frac); items.Bar.Text = text end
 
   ---------------------------------------------------------------- Anzeige
   local function show_ranges(ranges, info)
@@ -147,93 +131,47 @@ function M.run(ctx)
       it.Text[1] = session:frame_tc(r.first)
       it.Text[2] = session:frame_tc(r.last)
       it.Text[3] = tostring(r.last - r.first + 1)
-      it.Text[4] = string.format("%d / %.1f", math.floor(r.peak + 0.5), r.peak_avg or 0)
+      it.Text[4] = pct(r.min_sim)
       tree:AddTopLevelItem(it)
     end
-    items.ResultInfo.Text = info or (#state.ranges == 0 and "" or (#state.ranges .. " Abweichung(en) – Doppelklick springt zur Stelle"))
-    items.Markers.Enabled = #state.ranges > 0 and not busy()
+    items.ResultInfo.Text = info or (#state.ranges == 0 and "" or (#state.ranges .. " Abweichung(en) – Klick springt zur Stelle"))
   end
 
-  local function update_sens_text()
-    local f = Session.SENSITIVITY[settings.sensitivity] or 1
-    items.SensText.Text = string.format("%d (×%.2f)", settings.sensitivity, 1 / f)
-  end
+  local function update_threshold_text() items.ThresholdText.Text = pct(settings.threshold) end
 
   local function update_controls()
-    local blocker = session:blocker()
+    local blocked = session:blocker() ~= nil
     local b = busy()
-    items.Calibrate.Enabled = not b and blocker == nil
-    items.Start.Enabled = not b and blocker == nil and session.calib ~= nil
-    items.Cancel.Enabled = b
-    items.RefCombo.Enabled = not b
-    items.RefReload.Enabled = not b
+    items.Check.Enabled = not b and not blocked
+    items.Start.Enabled = not b and not blocked
+    items.Cancel.Enabled = state.job ~= nil
     items.Mode.Enabled = not b
     items.Workers.Enabled = not b
     items.Markers.Enabled = not b and #state.ranges > 0
   end
 
-  local function update_calib_info()
-    local c = session.calib
-    if not c then
-      items.CalibInfo.Text = "<span style='color:#d9a33b'>Nicht kalibriert</span> – Playhead an eine passende Stelle setzen"
-    else
-      local txt = string.format("Kalibriert bei <b>%s</b> · Abgleich %.1f → %.1f · Rauschen %d/%.1f · Schwellen %d/%.1f",
-        c.tc, c.diff_before, c.diff_after, math.floor(c.noise_block + 0.5), c.noise_avg, math.floor(c.th_block + 0.5), c.th_avg)
-      if c.suspicious then
-        txt = txt .. "<br><span style='color:#e05a4f'>Achtung: Die Bilder unterscheiden sich stark. War die Stelle wirklich identisch?</span>"
-      end
-      items.CalibInfo.Text = txt
-    end
-  end
-
-  local function update_reference_view()
-    state.building = true
-    items.RefCombo:Clear()
-    for _, c in ipairs(session.candidates or {}) do
-      items.RefCombo:AddItem(c.name .. (c.folder ~= "" and ("  (" .. c.folder .. ")") or ""))
-    end
-    if #(session.candidates or {}) == 0 then items.RefCombo:AddItem("– keine passenden Clips im Media Pool –") end
-    for i, c in ipairs(session.candidates or {}) do
-      if c == session.ref then items.RefCombo.CurrentIndex = i - 1 end
-    end
-    state.building = false
-    local r = session.ref
-    if r then
-      local rng = session.range_last >= session.range_first and
-        string.format("Vergleichsbereich %s – %s (%s Frames)", session:frame_tc(session.range_first),
-          session:frame_tc(session.range_last), fmt_int(session.range_last - session.range_first + 1)) or "kein gemeinsamer Bereich"
-      items.RefInfo.Text = string.format("%s · %sx%s · %s fps · Start-TC %s · %s<br>%s<br><i>%s</i>",
-        html(r.path:match("[^/]+$") or r.path), tostring(r.width), tostring(r.height), tostring(r.fps), tostring(r.start_tc),
-        table.concat(r.reasons or {}, ", "), rng, html(r.path))
-    else
-      items.RefInfo.Text = ""
-    end
-  end
-
-  local function update_context()
-    if not session.project then
-      items.Context.Text = "<i>Kein Projekt geöffnet.</i>"
-    elseif not session.timeline then
-      items.Context.Text = "Projekt: <b>" .. html(session.project_name) .. "</b> · <i>Keine Timeline geöffnet.</i>"
-    else
-      items.Context.Text = string.format("Projekt: <b>%s</b> · Timeline: <b>%s</b> · %s fps · %s – %s",
-        html(session.project_name), html(session.tl_name), tostring(session.fps),
-        session:frame_tc(session.tl_start), session:frame_tc(session.tl_end - 1))
-    end
-  end
-
-  -- Schätzung vor dem Start (gemessen ≈ 0,5 s pro Viewer-Bild)
-  local function update_plan_info()
-    if session:blocker() then items.PlanInfo.Text = "" return end
+  local function idle_bar()
+    if session:blocker() then set_bar(0, "Bereit") items.BarInfo.Text = "" return end
     local ok, plan = pcall(session.plan, session, settings.mode)
-    if not ok then items.PlanInfo.Text = "Prüfplan nicht ermittelbar: " .. tostring(plan) return end
-    state.plan_preview = plan
-    items.PlanInfo.Text = string.format("%s Frames werden geprüft (%s Shots) · geschätzt ca. %s",
-      fmt_int(#plan.frames), fmt_int(#plan.segments), tc.duration(#plan.frames * 0.55))
+    if not ok then set_bar(0, "Bereit") return end
+    local fps = tonumber(settings.last_fps) or 2
+    set_bar(0, string.format("Bereit · %s Frames (%s Shots) · ca. %s", fmt_int(#plan.frames), fmt_int(#plan.segments),
+      tc.duration(#plan.frames / math.max(0.1, fps))))
+  end
+
+  local function update_info()
+    if not session.timeline then
+      items.Info.Text = "<i>Keine Timeline geöffnet.</i>"
+    elseif session.ref then
+      items.Info.Text = string.format("Timeline <b>%s</b> · Offline-Referenz <b>%s</b>", html(session.tl_name), html(session.ref.name))
+    else
+      items.Info.Text = string.format("Timeline <b>%s</b> · <span style='color:#e05a4f'>%s</span>", html(session.tl_name or "–"),
+        html(session:blocker() or ""))
+    end
   end
 
   local function full_refresh()
-    update_context(); update_reference_view(); update_calib_info(); update_plan_info()
+    update_info()
     local saved = session.timeline_id and saved_results[session.timeline_id]
     if saved then
       show_ranges(saved.ranges, string.format("%d Abweichung(en) aus dem letzten Lauf (%s)", #(saved.ranges or {}), saved.date or "?"))
@@ -241,24 +179,26 @@ function M.run(ctx)
       show_ranges({}, "")
     end
     local blocker = session:blocker()
-    set_status(blocker or (session.calib and "Bereit für den Vergleich." or "Bitte kalibrieren: Playhead an eine identische Stelle setzen und »Calibrate Difference« klicken."))
+    set_status(blocker and ("<span style='color:#e05a4f'>" .. html(blocker) .. "</span>" ..
+      ((blocker:find("verknüpft") and "<br>In Resolve: Media Pool › Rechtsklick auf die Timeline › Timelines › Link Offline Reference Clip.") or ""))
+      or "Bereit. Tipp: »Check Current Frame« an einer passenden Stelle zeigt, wo die Schwelle liegen sollte.")
+    idle_bar()
     update_controls()
   end
 
   local function poll_resolve()
-    if busy() then return end   -- während eines Laufs bleibt die Timeline fixiert
+    if busy() then return end
     local ok, changed = pcall(session.refresh, session)
     if not ok then set_status("Fehler beim Lesen der Timeline: " .. tostring(changed)) return end
     if changed then full_refresh() end
   end
 
-  -- Signatur aller Plugin-Quelldateien (nur im Dev-Modus) für Hot-Reload.
   local function dev_signature()
     return util.exec("find " .. util.q(ctx.app .. "/") .. " \\( -name '*.lua' -o -name VERSION \\) -exec stat -f '%m%N' {} + | sort | md5")
   end
 
   local function stop_all()
-    if state.calibration then state.calibration:cancel(); state.calibration = nil end
+    if state.check then state.check.cancel(); state.check = nil end
     if state.job then state.job:cancel(); state.job = nil end
   end
 
@@ -271,103 +211,95 @@ function M.run(ctx)
     disp:ExitLoop()
   end
 
-  ---------------------------------------------------------------- Referenz
-  function win.On.RefCombo.CurrentIndexChanged()
-    if state.building or busy() then return end
-    local cand = session.candidates and session.candidates[items.RefCombo.CurrentIndex + 1]
-    if cand and cand ~= session.ref then
-      session:select(cand, true)
-      update_reference_view(); update_calib_info(); update_plan_info(); update_controls()
-      set_status(session:blocker() or "Referenz gewählt: " .. cand.name)
-    end
+  -- Verknüpfung kann sich in Resolve geändert haben: vor Aktionen neu lesen
+  local function ensure_reference()
+    pcall(session.refresh, session, true)
+    full_refresh()
+    return session:blocker() == nil
   end
 
-  function win.On.RefReload.Clicked()
-    if busy() then return end
-    session.timeline_id = nil
-    poll_resolve()
-    set_status("Media Pool neu durchsucht: " .. #(session.candidates or {}) .. " Kandidat(en)")
-  end
-
-  ---------------------------------------------------------------- Kalibrierung
-  function win.On.Calibrate.Clicked()
-    if busy() then return end
-    local frame = session:playhead_frame()
-    if not frame then set_status("Playhead-Position konnte nicht gelesen werden.") return end
-    local cal, err = session.Calibration.start(session:env(), frame)
-    if not cal then set_status("Kalibrierung nicht möglich: " .. tostring(err)) return end
-    state.calibration = cal
-    set_bar(0, "Kalibriere bei " .. session:frame_tc(frame) .. " …")
-    items.BarInfo.Text = "16 Viewer-Bilder ab dem Playhead werden geholt, danach rechnet die GPU-Engine"
-    set_status("Kalibrierung läuft …")
+  ---------------------------------------------------------------- Check Current Frame
+  function win.On.Check.Clicked()
+    if busy() or not ensure_reference() then return end
+    local chk, err = session:check_current()
+    if not chk then set_status("Check nicht möglich: " .. tostring(err)) return end
+    state.check = chk
+    items.CheckResult.Text = "Prüfe " .. session:frame_tc(chk.frame) .. " …"
     update_controls()
   end
 
-  local function tick_calibration()
-    local res = state.calibration:tick()
-    if not res then set_bar(state.calibration:fraction(), "Kalibriere …") return end
-    state.calibration = nil
+  local function tick_check()
+    local res = state.check.poll()
+    if not res then return end
+    local frame = state.check.frame
+    state.check = nil
     if res.ok then
-      session.calib = session:load_calibration() or res.meta
-      update_calib_info()
-      set_bar(1, "Kalibrierung abgeschlossen")
-      items.BarInfo.Text = ""
-      set_status(res.meta.suspicious and "Kalibriert – aber mit großen Unterschieden. Ggf. an anderer Stelle wiederholen."
-        or "Kalibriert. Jetzt »Start Comparison«.")
-      util.log("Kalibrierung", res.meta.tc, "th", res.meta.th_block, res.meta.th_avg)
+      state.last_check = res.sim
+      local flagged = res.sim < settings.threshold
+      items.CheckResult.Text = string.format("%s: <b>%s</b> Übereinstimmung – %s", session:frame_tc(frame), pct(res.sim),
+        flagged and "<span style='color:#e05a4f'>würde markiert</span>" or "<span style='color:#5fbf7f'>gilt als gleich</span>")
+      items.Threshold.StyleSheet = slider_style(res.sim / 100)
+      set_status("Die gelbe Markierung am Regler zeigt den geprüften Frame. Schwelle knapp darunter setzen, um solche Frames als gleich zu werten.")
     else
-      set_bar(0, "Kalibrierung fehlgeschlagen")
-      set_status("Kalibrierung fehlgeschlagen: " .. tostring(res.message))
-      util.log("Kalibrierung fehlgeschlagen:", res.message)
+      items.CheckResult.Text = "<span style='color:#e05a4f'>Check fehlgeschlagen</span>"
+      set_status(tostring(res.message))
     end
     update_controls()
   end
 
   ---------------------------------------------------------------- Vergleich
   function win.On.Start.Clicked()
-    if busy() or not session.calib then return end
+    if busy() or not ensure_reference() then return end
     local env = session:env()
-    env.sensitivity = Session.SENSITIVITY[settings.sensitivity] or 1
     env.workers = settings.workers
     local plan = session:plan(settings.mode)
-    local job, err = session.Job.start(env, session.calib, plan)
+    local job, err = session.Job.start(env, plan)
     if not job then set_status("Start nicht möglich: " .. tostring(err)) return end
     state.job, state.last_job = job, nil
     show_ranges({}, "")
     set_bar(0, "Starte …")
-    set_status(string.format("Prüfe %s Frames aus dem Viewer · %d parallele Operation(en) auf der GPU", fmt_int(job.total), job.workers))
+    set_status(string.format("Prüfe %s Frames · %d parallele Operation(en)", fmt_int(job.total), job.workers))
     util.log("Vergleich gestartet:", job.total, "Frames,", #plan.segments, "Shots, Modus", plan.mode, ",", job.workers, "Operationen")
     update_controls()
   end
 
   function win.On.Cancel.Clicked()
-    if state.calibration then
-      state.calibration:cancel(); state.calibration = nil
-      set_bar(0, "Kalibrierung abgebrochen")
-    elseif state.job then
+    if state.job then
       state.job:cancel(); state.job = nil
       set_bar(0, "Abgebrochen")
-      items.BarInfo.Text = "Alle temporären Bilder wurden gelöscht, Playhead zurückgesetzt."
+      items.BarInfo.Text = "Alle temporären Bilder gelöscht, Playhead zurückgesetzt."
       util.log("Vergleich abgebrochen")
+      set_status("Abgebrochen.")
     end
-    set_status("Abgebrochen.")
     update_controls()
+  end
+
+  local function speed_text(p)
+    local t = string.format("<b>%s fps</b> · pro Frame – Resolve: Playhead %d ms, Viewer-Export %d ms · Engine: Bild %s, Referenz %s, GPU %s, Metrik %s ms",
+      dec(p.fps), math.floor(p.ms_playhead + 0.5), math.floor(p.ms_export + 0.5), dec(p.ms_still), dec(p.ms_ref), dec(p.ms_gpu), dec(p.ms_metric))
+    if p.fallback then
+      t = t .. "<br><span style='color:#d9a33b'>Langsamer Modus: Für volle Geschwindigkeit in Resolve › Einstellungen › System › Allgemein › „Externes Scripting verwenden“ auf „Lokal“ stellen.</span>"
+    end
+    return t
   end
 
   local function finish_job(job)
     state.job, state.last_job = nil, job
+    local p = job:progress()
     if job.state == "done" then
-      local th = session:thresholds(settings.sensitivity)
-      local ranges = job:ranges(th)
-      saved_results[session.timeline_id] = { ranges = ranges, level = settings.sensitivity, date = os.date("%Y-%m-%d %H:%M") }
+      local ranges = job:ranges(settings.threshold)
+      saved_results[session.timeline_id] = { ranges = ranges, threshold = settings.threshold, date = os.date("%Y-%m-%d %H:%M") }
       storage.save("results", saved_results)
-      set_bar(1, string.format("Fertig – %s Frames geprüft", fmt_int(job.total)))
-      items.BarInfo.Text = "Dauer " .. tc.duration(os.time() - job.started)
+      local avg = p.fps
+      if avg > 0 then settings.last_fps = avg; storage.save("settings", settings) end
+      set_bar(1, string.format("Fertig – %s Frames in %s (⌀ %s fps)", fmt_int(p.compared), tc.duration(p.elapsed), dec(avg)))
+      items.BarInfo.Text = speed_text(p)
       show_ranges(ranges)
       set_status(#ranges == 0 and "Keine Abweichungen gefunden." or (#ranges .. " Abweichung(en) gefunden."))
-      util.log("Vergleich fertig:", #ranges, "Abweichungen")
+      util.log(string.format("Vergleich fertig: %d Abweichungen, %d Frames, %.1f fps, Playhead %.0f ms, Export %.0f ms, Engine %.1f/%.1f/%.1f/%.1f ms",
+        #ranges, p.compared, avg, p.ms_playhead, p.ms_export, p.ms_still, p.ms_ref, p.ms_gpu, p.ms_metric))
     else
-      set_bar(job.compared / math.max(1, job.total), "Fehler")
+      set_bar(p.fraction, "Fehler")
       set_status("Vergleich fehlgeschlagen: " .. tostring(job.error))
       util.log("Vergleich fehlgeschlagen:", job.error)
     end
@@ -378,43 +310,46 @@ function M.run(ctx)
     local job = state.job
     job:tick()
     if job.state ~= "running" then finish_job(job) return end
+    if state.ticks % 5 ~= 0 then return end        -- Anzeige nicht bei jedem Tick neu zeichnen
     local p = job:progress()
-    local eta = p.eta and ("Rest ca. " .. tc.duration(p.eta)) or "Restzeit wird ermittelt …"
     set_bar(p.fraction, string.format("%s / %s Frames · %d %% · %s", fmt_int(p.compared), fmt_int(p.total),
-      math.floor(p.fraction * 100), eta))
-    items.BarInfo.Text = string.format("Shot %s / %s · aktuell %s · bisher %s auffällige Frames · vergangen %s",
-      fmt_int(p.segment or 0), fmt_int(p.segments), p.current and session:frame_tc(p.current) or "–",
-      fmt_int(p.mismatches), tc.duration(p.elapsed))
+      math.floor(p.fraction * 100), p.eta and ("Rest ca. " .. tc.duration(p.eta)) or "…"))
+    items.BarInfo.Text = speed_text(p) .. string.format(" · Shot %s/%s", fmt_int(p.segment or 0), fmt_int(p.segments))
   end
 
-  ---------------------------------------------------------------- Ergebnisse
+  ---------------------------------------------------------------- Ergebnisse & Einstellungen
   local function selected_range(ev)
     local it = ev and ev.item or tree:CurrentItem()
     local idx = it and tonumber(it.Text[0])
     return idx and state.ranges[idx]
   end
-
-  function win.On.Results.ItemDoubleClicked(ev)
-    local r = selected_range(ev)
-    if r then session:jump(r.first); set_status("Playhead auf " .. session:frame_tc(r.first)) end
-  end
-  function win.On.Results.ItemClicked(ev)
-    local r = selected_range(ev)
-    if r then session:jump(r.first) end
-  end
+  function win.On.Results.ItemClicked(ev) local r = selected_range(ev); if r then session:jump(r.first) end end
+  function win.On.Results.ItemDoubleClicked(ev) local r = selected_range(ev); if r then session:jump(r.first) end end
 
   function win.On.Markers.Clicked()
-    local n = session:add_markers(state.ranges)
-    set_status(n .. " rote Marker gesetzt (ersetzt frühere Conformer-Marker).")
+    set_status(session:add_markers(state.ranges) .. " rote Marker gesetzt (ersetzt frühere Conformer-Marker).")
   end
   function win.On.ClearMarkers.Clicked()
     set_status(session:remove_markers() .. " Conformer-Marker entfernt.")
   end
 
+  function win.On.Threshold.ValueChanged()
+    settings.threshold = math.floor(items.Threshold.Value + 0.5) / 10
+    update_threshold_text()
+    storage.save("settings", settings)
+    if state.last_job and state.last_job.state == "done" then
+      local ranges = state.last_job:ranges(settings.threshold)
+      saved_results[session.timeline_id] = { ranges = ranges, threshold = settings.threshold, date = os.date("%Y-%m-%d %H:%M") }
+      storage.save("results", saved_results)
+      show_ranges(ranges)
+    end
+    update_controls()
+  end
+
   function win.On.Mode.CurrentIndexChanged()
     settings.mode = items.Mode.CurrentIndex == 1 and "all" or "shots"
     storage.save("settings", settings)
-    update_plan_info()
+    idle_bar()
   end
 
   function win.On.Workers.ValueChanged()
@@ -422,21 +357,10 @@ function M.run(ctx)
     storage.save("settings", settings)
   end
 
-  function win.On.Sens.ValueChanged()
-    settings.sensitivity = math.floor(items.Sens.Value + 0.5)
-    update_sens_text()
-    storage.save("settings", settings)
-    if state.last_job and state.last_job.state == "done" and session.calib then
-      local ranges = state.last_job:ranges(session:thresholds(settings.sensitivity))
-      saved_results[session.timeline_id] = { ranges = ranges, level = settings.sensitivity, date = os.date("%Y-%m-%d %H:%M") }
-      storage.save("results", saved_results)
-      show_ranges(ranges)
-    end
-  end
-
   ---------------------------------------------------------------- Update-UI
+  local update_info_data
   local function show_update(info)
-    state.update_info = info
+    update_info_data = info
     local txt = string.format("<b>Update verfügbar:</b> v%s (installiert: v%s)", info.latest, info.current)
     if info.restart then txt = txt .. "<br>Dieses Update erfordert einen Neustart von DaVinci Resolve." end
     if ctx.dev then
@@ -447,19 +371,14 @@ function M.run(ctx)
     items.UpdateBox.Hidden = false
     win:RecalcLayout()
   end
-
-  local function hide_update()
-    items.UpdateBox.Hidden = true
-    win:RecalcLayout()
-  end
+  local function hide_update() items.UpdateBox.Hidden = true; win:RecalcLayout() end
 
   function win.On.UpdateNow.Clicked()
-    local info = state.update_info
+    local info = update_info_data
     if not info then return end
     if busy() then set_status("Bitte erst den laufenden Vorgang beenden oder abbrechen.") return end
     items.UpdateNow.Enabled = false
     items.UpdateText.Text = "Installiere v" .. info.latest .. " …"
-    set_status("Update wird geladen …")
     local ok, msg = updater.install(info)
     if not ok then
       items.UpdateText.Text = "<b>Update fehlgeschlagen:</b> " .. tostring(msg)
@@ -467,35 +386,21 @@ function M.run(ctx)
       return
     end
     util.log("Update auf v" .. info.latest .. " installiert")
-    if info.restart then
-      set_status("Starte DaVinci Resolve neu …")
-      close("quit")
-      updater.restart_resolve(resolve)
-    else
-      close("reload")   -- neuer Code wird sofort geladen – kein Neustart nötig
-    end
+    if info.restart then close("quit"); updater.restart_resolve(resolve) else close("reload") end
   end
-
   function win.On.UpdateLater.Clicked() hide_update() end
-
   function win.On.UpdateSkip.Clicked()
-    if state.update_info then
-      settings.skip_version = state.update_info.latest
-      storage.save("settings", settings)
-    end
+    if update_info_data then settings.skip_version = update_info_data.latest; storage.save("settings", settings) end
     hide_update()
   end
 
   win.On[WIN_ID].Close = function() close("quit") end
 
   ---------------------------------------------------------------- Timer
-  -- Ein Timer für alles: Timeline beobachten, Kalibrierung/Vergleich vorantreiben,
-  -- Update-Ergebnis, Dev-Hot-Reload. Nichts davon blockiert Resolve.
+  -- Während eines Laufs: Timer anhalten, kurzen Schritt ausführen, neu starten. So bleibt
+  -- nach jedem Schritt ein Zeitfenster für Klicks (Cancel!) und Fensterbewegungen.
   local timer = ui:Timer{ ID = "ConformerTick", Interval = config.poll_interval }
-  -- Während eines Laufs: Timer anhalten, arbeiten, neu starten. So bleibt nach
-  -- jedem Viewer-Bild ein festes Zeitfenster, in dem Klicks (Cancel!) und
-  -- Fensterbewegungen verarbeitet werden – der Timer kann sie nie verdrängen.
-  local BUSY_GAP = 120
+  local BUSY_GAP = 5
   local tick
   function disp.On.Timeout()
     local was_busy = busy()
@@ -509,10 +414,9 @@ function M.run(ctx)
 
   tick = function()
     state.ticks = state.ticks + 1
-
-    if state.calibration then
-      local ok, err = pcall(tick_calibration)
-      if not ok then stop_all(); set_status("Fehler: " .. tostring(err)); update_controls() end
+    if state.check then
+      local ok, err = pcall(tick_check)
+      if not ok then state.check = nil; set_status("Fehler: " .. tostring(err)); update_controls() end
     elseif state.job then
       local ok, err = pcall(tick_job)
       if not ok then stop_all(); set_status("Fehler: " .. tostring(err)); update_controls() end
@@ -522,29 +426,21 @@ function M.run(ctx)
 
     local info = updater.poll()
     if info then
-      if info.status == "available" and settings.skip_version ~= info.latest then
-        show_update(info)
-        set_status("Update v" .. info.latest .. " verfügbar")
-      elseif info.status == "error" then
-        util.log("Update-Prüfung:", info.message)
-      end
+      if info.status == "available" and settings.skip_version ~= info.latest then show_update(info)
+      elseif info.status == "error" then util.log("Update-Prüfung:", info.message) end
     end
 
-    if ctx.dev and state.ticks % 2 == 0 then
+    if ctx.dev and not busy() and state.ticks % 2 == 0 then
       local s = dev_signature()
-      if state.dev_sig and s ~= state.dev_sig then state.pending_reload = true end
-      state.dev_sig = s
-      -- Hot-Reload erst, wenn kein Vergleich läuft
-      if state.pending_reload and not busy() then
+      if state.dev_sig and s ~= state.dev_sig then
         util.log("Quellcode geändert – Hot-Reload")
-        timer:Stop()
         close("reload")
         return
       end
+      state.dev_sig = s
     end
 
-    -- Nur für automatisierte Tests (tests/resolve/*): Der Hook bekommt Zugriff
-    -- auf das Fenster und kann es mit "quit"/"reload" beenden.
+    -- Nur für automatisierte Tests (tests/resolve/*)
     if ctx.test_hook then
       local verdict = ctx.test_hook(state.ticks, { win = win, items = items, tree = tree, state = state,
                                                    settings = settings, session = session })
@@ -553,8 +449,8 @@ function M.run(ctx)
   end
 
   ---------------------------------------------------------------- Start
-  update_sens_text()
-  session:refresh()
+  update_threshold_text()
+  session:refresh(true)
   full_refresh()
   updater.start_check()
   if ctx.dev then state.dev_sig = dev_signature() end

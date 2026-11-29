@@ -48,22 +48,4 @@ function W.run(T, resolve, opts)
   return ok and ret, ctx
 end
 
--- Testprojekt anlegen. Es bleibt danach GEÖFFNET, damit man selbst damit
--- weiterarbeiten kann; ein älteres Testprojekt gleichen Namens wird ersetzt.
-function W.test_project(resolve, name)
-  local pm = resolve:GetProjectManager()
-  local cur = pm:GetCurrentProject()
-  if cur then pm:SaveProject() end
-  if cur and cur:GetName() == name then
-    pm:CreateProject("Conformer-Zwischenablage-" .. os.time())   -- zum Freigeben wechseln
-    pm:DeleteProject(name)
-    local tmp = pm:GetCurrentProject():GetName()
-    local p = pm:CreateProject(name)
-    pm:DeleteProject(tmp)
-    return p
-  end
-  pm:DeleteProject(name)
-  return pm:CreateProject(name)
-end
-
 return W

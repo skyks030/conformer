@@ -83,6 +83,22 @@ function M.log(...)
   end
 end
 
+-- Millisekunden-Uhr (LuaJIT-FFI, monoton); Rückfall auf Sekundenauflösung.
+local ffi_ok, ffi = pcall(require, "ffi")
+local clock
+if ffi_ok then
+  pcall(ffi.cdef, "typedef struct { long tv_sec; long tv_nsec; } cf_timespec; int clock_gettime(int clk, cf_timespec *tp);")
+  local ok, ts = pcall(ffi.new, "cf_timespec")
+  if ok then
+    clock = function()
+      ffi.C.clock_gettime(6, ts)      -- CLOCK_MONOTONIC (macOS)
+      return tonumber(ts.tv_sec) * 1000 + tonumber(ts.tv_nsec) / 1e6
+    end
+    if not pcall(clock) then clock = nil end
+  end
+end
+function M.now_ms() return clock and clock() or os.time() * 1000 end
+
 function M.trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 
 -- "v1.2.10" -> {1,2,10}

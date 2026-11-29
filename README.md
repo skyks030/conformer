@@ -7,12 +7,14 @@ der Timeline wird per Difference mit dem Frame gleichen Timecodes der Referenz v
 (falscher Shot, Flash-Frame, anderer Bildausschnitt, fehlende VFX …) landen als Liste mit Timecodes bzw.
 als rote Marker in der Timeline.
 
-Ablauf: Plugin öffnen → Referenz prüfen → Playhead an eine identische Stelle → **Calibrate Difference**
-→ Prüfmodus (Shots / Jeder Frame) und parallele Operationen wählen → **Start Comparison**.
+Ablauf: In Resolve die Offline-Referenz mit der Timeline verknüpfen (Media Pool › Rechtsklick auf die
+Timeline › Timelines › Link Offline Reference Clip) → Plugin öffnen → an einer passenden Stelle
+**Check Current Frame** → Schwelle knapp unter den angezeigten Wert → **Start Comparison**.
 
-Es wird nichts gerendert: Conformer holt jedes zu prüfende Bild direkt aus dem Viewer (≈ 0,5 s pro Bild)
-und vergleicht es in einer GPU-Engine (Rust, `engine/`) mit der Referenz. Benötigt ffmpeg
-(`brew install ffmpeg`) für die Referenz; zum Bauen der Engine Rust (`brew install rust`, dann `make engine`).
+Es wird nichts gerendert: Conformer holt die Bilder direkt aus dem Viewer und vergleicht sie in einer
+GPU-Engine (Rust, `engine/`). Benötigt ffmpeg (`brew install ffmpeg`) für die Referenz und
+„Externes Scripting: Lokal“ in den Resolve-Einstellungen für volle Geschwindigkeit; zum Bauen der Engine
+Rust (`brew install rust`, dann `make engine`).
 
 > Benötigt **DaVinci Resolve Studio**. Seit Resolve 19.1 funktionieren Skript-Fenster in der Free-Version
 > nicht mehr. Hintergründe stehen in [docs/RESEARCH.md](docs/RESEARCH.md).

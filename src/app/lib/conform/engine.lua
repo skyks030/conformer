@@ -1,9 +1,8 @@
 -- Anbindung an die GPU-Engine (engine/, Rust + wgpu) und Auswertung ihrer Ergebnisse.
---   conformer-engine calibrate  – Kalibrierung aus Viewer-Bildern
+--   conformer-engine check      – ein einzelnes Viewer-Bild prüfen (Check Current Frame)
 --   conformer-engine watch      – verarbeitet Viewer-Bilder, sobald sie bereitliegen
 local M = {}
 
-M.BLOCKS_W, M.BLOCKS_H = 32, 18
 M.BINARY = "conformer-engine"
 
 local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
@@ -34,14 +33,12 @@ local function common(o)
     q(o.ref), o.ref_start, tostring(o.fps), o.w, o.h, q(o.ffmpeg))
 end
 
-function M.cmd_calibrate(o)
-  return string.format("exec %s calibrate --dir %s --first %d --count %d --floor-count %d --out %s %s",
-    q(o.engine), q(o.dir), o.first, o.count, o.floor_count, q(o.out), common(o))
+function M.cmd_watch(o)
+  return string.format("exec %s watch --dir %s --workers %d %s", q(o.engine), q(o.dir), o.workers or 1, common(o))
 end
 
-function M.cmd_watch(o)
-  return string.format("exec %s watch --dir %s --calib %s --workers %d %s",
-    q(o.engine), q(o.dir), q(o.calib), o.workers or 1, common(o))
+function M.cmd_check(o)
+  return string.format("exec %s check --still %s --frame %d %s > %s", q(o.engine), q(o.still), o.frame, common(o), q(o.out))
 end
 
 -- Startet einen Befehl im Hintergrund; PID, Exit-Code und stderr landen in Dateien.
@@ -50,12 +47,11 @@ function M.background(cmd, base)
     cmd, q(base .. ".err"), q(base .. ".pid"), q(base .. ".done"))
 end
 
--- Zeilen "<frame> <avg> <max>" bzw. "<frame> ERR <text>"; nur vollständige Zeilen.
--- Liefert Liste, neue Leseposition.
+-- Zeilen "<frame> <übereinstimmung> <ms_bild> <ms_ref> <ms_gpu> <ms_metrik>" bzw. "<frame> ERR <text>".
+-- Nur vollständige Zeilen; liefert Liste, neue Leseposition.
 function M.parse_results(text, offset)
   local out, pos = {}, offset or 0
-  local chunk = (text or ""):sub(pos + 1)
-  for line in chunk:gmatch("([^\n]*)\n") do
+  for line in (text or ""):sub(pos + 1):gmatch("([^\n]*)\n") do
     pos = pos + #line + 1
     local f, rest = line:match("^(%-?%d+)%s+(.*)$")
     if f then
@@ -63,46 +59,33 @@ function M.parse_results(text, offset)
       if err then
         out[#out + 1] = { frame = tonumber(f), error = err }
       else
-        local a, m = rest:match("^([%d%.]+)%s+([%d%.]+)")
-        out[#out + 1] = { frame = tonumber(f), avg = tonumber(a), max = tonumber(m) }
+        local v = {}
+        for x in rest:gmatch("[%d%.]+") do v[#v + 1] = tonumber(x) end
+        out[#out + 1] = { frame = tonumber(f), sim = v[1], t_still = v[2] or 0, t_ref = v[3] or 0, t_gpu = v[4] or 0, t_metric = v[5] or 0 }
       end
     end
   end
   return out, pos
 end
 
--- "key value"-Zeilen (meta.txt der Engine)
-function M.parse_meta(text)
-  local t = {}
-  for k, v in (text or ""):gmatch("(%S+)%s+([^\n]*)") do t[k] = tonumber(v) or v end
-  return t
-end
-
-function M.is_mismatch(m, th)
-  return m.max > th.block or m.avg > th.avg
-end
+-- Abweichung: Übereinstimmung unter der Schwelle (in %)
+function M.is_mismatch(sim, threshold) return sim < threshold end
 
 -- Aufeinanderfolgende abweichende Frames zu Bereichen zusammenfassen.
--- th.min_block_run: Bereiche, die NUR über einzelne Bildblöcke ausgelöst wurden,
--- müssen mindestens so viele Frames lang sein (filtert Kompressions-Spitzen).
-function M.ranges(frames, th)
+-- frames: { {frame=, sim=}, … }
+function M.ranges(frames, threshold)
   table.sort(frames, function(a, b) return a.frame < b.frame end)
-  local all, cur = {}, nil
+  local out, cur = {}, nil
   for _, f in ipairs(frames) do
-    if M.is_mismatch(f, th) then
+    if f.sim < threshold then
       if cur and f.frame == cur.last + 1 then
         cur.last = f.frame
-        cur.peak = math.max(cur.peak, f.max)
-        cur.peak_avg = math.max(cur.peak_avg, f.avg)
+        cur.min_sim = math.min(cur.min_sim, f.sim)
       else
-        cur = { first = f.frame, last = f.frame, peak = f.max, peak_avg = f.avg }
-        all[#all + 1] = cur
+        cur = { first = f.frame, last = f.frame, min_sim = f.sim }
+        out[#out + 1] = cur
       end
     end
-  end
-  local out, min_run = {}, th.min_block_run or 1
-  for _, r in ipairs(all) do
-    if r.peak_avg > th.avg or (r.last - r.first + 1) >= min_run then out[#out + 1] = r end
   end
   return out
 end

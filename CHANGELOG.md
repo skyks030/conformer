@@ -5,16 +5,17 @@ Alle nennenswerten Änderungen an Conformer. Format: [Keep a Changelog](https://
 ## [Unreleased]
 
 ### Neu
-- Conform-Prüfung gegen die Offline-Referenz: Referenz wird automatisch erkannt (Timecode-Abdeckung, Name), Auswahl pro Timeline.
-- **Kein Rendern:** Die Bilder kommen direkt aus dem Resolve-Viewer (Playhead setzen → Viewer-Bild), Frame für Frame; jedes Bild wird nach der Prüfung sofort gelöscht.
-- Prüfmodus wählbar: **Shots** (Anfang/Mitte/Ende jedes Shots, Standard) oder **Jeder Frame**.
-- **GPU-Engine in Rust** (wgpu → Metal): Skalierung, Luma, Kalibrierungs-LUT, Weichzeichnen, Difference und Blockwerte als Compute-Shader; Referenz-Dekodierung per VideoToolbox.
-- **Parallele Operationen** im Fenster einstellbar (Standard 1).
-- „Calibrate Difference“: Helligkeitsabgleich + Grundrauschen je Bildblock aus 16 Viewer-Bildern.
-- Fortschritt mit Shot-Anzeige und Restzeit, Cancel jederzeit, Ergebnisliste, Sprung, rote Marker, Empfindlichkeit nachträglich änderbar. Playhead und Seite werden danach zurückgestellt.
+- Conform-Prüfung gegen die **mit der Timeline verknüpfte** Offline-Referenz (wird automatisch erkannt; ohne Verknüpfung steht das im Fenster).
+- **Kein Rendern:** Bilder kommen direkt aus dem Resolve-Viewer. Playhead-Helfer umgehen Resolves feste Wartezeit von ~0,45 s pro `SetCurrentTimecode` → ca. 23 fps statt 2 fps (gemessen, jeder Frame).
+- **GPU-Engine in Rust** (wgpu/Metal): Skalierung, Luma, Weichzeichnen; Übereinstimmung in % mit Helligkeitsangleich pro Frame (keine Kalibrierung mehr nötig). Referenz per Dekoder-Stream (VideoToolbox) statt Neustart pro Frame.
+- **Check Current Frame:** zeigt die Übereinstimmung des aktuellen Frames und markiert sie am Regler.
+- **Schwelle 0–100 %**, nachträglich änderbar ohne neuen Lauf.
+- Prüfmodus **Shots** (Anfang/Mitte/Ende) oder **Jeder Frame**; **parallele Operationen** einstellbar (Standard 1).
+- **Geschwindigkeitsanzeige:** fps und Zeitaufteilung pro Frame (Playhead, Viewer-Export, Bild, Referenz, GPU, Metrik).
+- Vereinfachte Oberfläche; Cancel jederzeit; Playhead und Seite werden zurückgestellt.
 
 ### Entfernt
-- Test-Spurenliste aus v0.1.0.
+- Test-Spurenliste aus v0.1.0, Calibrate Difference, Referenz-Auswahlliste.
 
 ## [0.1.0] - 2026-11-29
 
