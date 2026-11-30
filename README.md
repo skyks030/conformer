@@ -4,8 +4,8 @@
 
 ZIP entpacken → **`Install Conformer.command`** doppelklicken (beim ersten Mal: Rechtsklick › Öffnen) →
 DaVinci Resolve neu starten → Edit-Seite › **Workspace › Scripts › Conformer**.
-Voraussetzungen: DaVinci Resolve **Studio** auf einem Apple-Silicon-Mac, [ffmpeg](https://formulae.brew.sh/formula/ffmpeg)
-(`brew install ffmpeg`) und in Resolve › Einstellungen › System › Allgemein „Externes Scripting verwenden: **Lokal**“.
+Voraussetzungen: DaVinci Resolve **Studio** auf einem Apple-Silicon-Mac und in Resolve › Einstellungen › System ›
+Allgemein „Externes Scripting verwenden: **Lokal**“. ffmpeg ist bereits enthalten – nichts weiter zu installieren.
 Updates meldet das Plugin danach selbst.
 
 ---
@@ -22,9 +22,9 @@ Timeline › Timelines › Link Offline Reference Clip) → Plugin öffnen → a
 **Check Current Frame** → Schwelle knapp unter den angezeigten Wert → **Start Comparison**.
 
 Es wird nichts gerendert: Conformer holt die Bilder direkt aus dem Viewer und vergleicht sie in einer
-GPU-Engine (Rust, `engine/`). Benötigt ffmpeg (`brew install ffmpeg`) für die Referenz und
-„Externes Scripting: Lokal“ in den Resolve-Einstellungen für volle Geschwindigkeit; zum Bauen der Engine
-Rust (`brew install rust`, dann `make engine`).
+GPU-Engine (Rust, `engine/`). Ein minimales ffmpeg (LGPL, aus dem offiziellen Quellcode gebaut) liegt bei.
+Für volle Geschwindigkeit „Externes Scripting: Lokal“ in den Resolve-Einstellungen. Zum Bauen aus dem Repo:
+Rust (`brew install rust`) und Xcode-Kommandozeilentools; `make engine` bzw. `make ffmpeg`.
 
 > Benötigt **DaVinci Resolve Studio**. Seit Resolve 19.1 funktionieren Skript-Fenster in der Free-Version
 > nicht mehr. Hintergründe stehen in [docs/RESEARCH.md](docs/RESEARCH.md).
@@ -68,6 +68,8 @@ src/app/                   Plugin-Code (→ ~/Library/Application Support/Confor
   main.lua, config.lua, VERSION
   lib/  util, storage, updater, conform/ (session, calibration, job, viewer, sampler, engine, reference, timecode)
   bin/conformer-engine     GPU-Engine (gebaut aus engine/, nicht im Git)
+  bin/ffmpeg               mitgeliefertes ffmpeg 9.1 (scripts/build-ffmpeg.sh, nicht im Git)
+  licenses/                Lizenz + Build-Angaben zu ffmpeg (LGPL 2.1)
 engine/                    Rust-Quellcode der GPU-Engine (wgpu-Compute-Shader in src/shaders/)
   ui/   main_window
   bin/  update.sh, relaunch_resolve.sh
@@ -77,3 +79,9 @@ tests/                     Testreihe (siehe oben)
 
 Benutzerdaten: `~/Library/Application Support/Conformer/userdata/`. Sie bleiben bei Updates, Neu- und
 Deinstallation immer erhalten.
+
+## Lizenzen Dritter
+
+Conformer liefert ein unverändert aus dem offiziellen Quellcode gebautes **ffmpeg** mit (LGPL v2.1, ohne GPL-
+Bestandteile). Lizenztext, Quell-URL, Prüfsumme und Konfiguration liegen in `src/app/licenses/` und im Paket
+unter `app/licenses/`. Nachbauen: `make ffmpeg`.

@@ -9,6 +9,8 @@ PVERSION="$(tr -d '[:space:]' < "$PSRC/app/VERSION")"
 
 # GPU-Engine muss im Paket liegen
 [[ -x "$PSRC/app/bin/conformer-engine" ]] || "$REPO/scripts/build-engine.sh" >&2
+# Mitgeliefertes ffmpeg (LGPL, aus dem Quellcode gebaut)
+[[ -x "$PSRC/app/bin/ffmpeg" ]] || "$REPO/scripts/build-ffmpeg.sh" >&2
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT

@@ -10,13 +10,14 @@ ZIP="$("$REPO/scripts/_package.sh" "$REPO/src" "$TMP/out" 2>/dev/null)"
 it "ZIP erzeugt" assert_file "$ZIP"
 it "Dateiname conformer-v$VERSION.zip" assert_eq "$(basename "$ZIP")" "conformer-v$VERSION.zip"
 it "ZIP-Integrität (unzip -t)" unzip -tq "$ZIP"
-it "ZIP kleiner als 2 MB" bash -c "[[ \$(stat -f%z '$ZIP') -lt 2097152 ]]"
+it "ZIP kleiner als 20 MB" bash -c "[[ \$(stat -f%z '$ZIP') -lt 20971520 ]]"
 
 suite "Paketinhalt"
 LIST="$(unzip -Z1 "$ZIP" | grep -v '/$' | sort)"
 for f in Conformer.lua "Install Conformer.command" app/main.lua app/VERSION app/config.lua \
          app/lib/util.lua app/lib/storage.lua app/lib/updater.lua app/lib/conform/engine.lua \
-         app/ui/main_window.lua app/bin/update.sh app/bin/relaunch_resolve.sh; do
+         app/ui/main_window.lua app/bin/update.sh app/bin/relaunch_resolve.sh \
+         app/bin/ffmpeg app/bin/conformer-engine app/licenses/ffmpeg-LGPL-2.1.txt app/licenses/ffmpeg-BUILD.txt; do
   it "enthält $f" bash -c "grep -qxF '$f' <<<\"\$1\"" _ "$LIST"
 done
 EXPECTED="$( (cd "$REPO/src" && find app -type f ! -name .DS_Store; echo Conformer.lua; echo "Install Conformer.command") | sort)"

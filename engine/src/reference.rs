@@ -57,7 +57,7 @@ impl RefPool {
         if hw {
             cmd.args(["-hwaccel", "videotoolbox"]);
         }
-        cmd.args(["-ss", &format!("{ss:.6}"), "-i", &self.path, "-vf",
+        cmd.args(["-ss", &format!("{ss:.6}"), "-i", &self.path, "-an", "-sn", "-dn", "-vf",
             &format!("scale={}:{}:flags=area,format=rgba", self.w, self.h), "-f", "rawvideo", "-"]);
         let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("ffmpeg: {e}"))?;
         let out = child.stdout.take().ok_or("ffmpeg ohne Ausgabe")?;

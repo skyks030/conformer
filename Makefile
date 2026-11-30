@@ -1,8 +1,9 @@
 # Conformer – Entwickler-Pipeline. `make help` zeigt alle Befehle.
-.PHONY: help engine dev install reinstall restart uninstall build test logs release
+.PHONY: help engine ffmpeg dev install reinstall restart uninstall build test logs release
 
 help:
 	@echo "make engine     GPU-Engine (Rust) bauen"
+	@echo "make ffmpeg     mitgeliefertes ffmpeg aus dem Quellcode bauen"
 	@echo "make dev        Dev-Modus: Repo verlinken, Live-Hot-Reload im offenen Fenster"
 	@echo "make install    Wie ein Endnutzer installieren (Kopie aus ZIP)"
 	@echo "make reinstall  Alte Version entfernen + installieren + Resolve neu starten"
@@ -14,6 +15,7 @@ help:
 	@echo "make release V=0.2.0 [RESTART=1] NOTES='…'  GitHub-Release veröffentlichen"
 
 engine:    ; @scripts/build-engine.sh
+ffmpeg:    ; @scripts/build-ffmpeg.sh
 dev:       ; @scripts/dev-link.sh
 install:   ; @scripts/install.sh
 reinstall: ; @scripts/uninstall.sh && scripts/install.sh --restart

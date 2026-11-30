@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an Conformer. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
 
+## [Unreleased]
+
+### Neu
+- **ffmpeg ist im Plugin enthalten** – keine Installation mehr nötig. Minimaler, eigenständiger Build von ffmpeg 9.1 aus dem offiziellen, PGP-geprüften Quellcode (LGPL, 6 MB, nur macOS-Systembibliotheken; MOV/MP4/MXF/MKV, H.264/HEVC/ProRes/DNxHD/MPEG-2/4, VideoToolbox). Lizenz und Build-Angaben liegen unter `app/licenses/`.
+
 ## [0.2.1] - 2026-11-30
 
 ### Neu

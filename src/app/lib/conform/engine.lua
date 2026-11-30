@@ -14,7 +14,8 @@ local function exists(p) local f = io.open(p, "r"); if f then f:close() return t
 -- tools_dir: ~/Library/Application Support/Conformer/tools (überlebt Plugin-Updates)
 function M.find_tools(app_dir, ffmpeg_override, tools_dir)
   local ff
-  for _, c in ipairs({ ffmpeg_override or "", tools_dir and (tools_dir .. "/ffmpeg") or "", app_dir .. "/bin/ffmpeg",
+  -- Reihenfolge: eigene Einstellung, mitgeliefertes ffmpeg (app/bin), nachinstalliertes, Homebrew
+  for _, c in ipairs({ ffmpeg_override or "", app_dir .. "/bin/ffmpeg", tools_dir and (tools_dir .. "/ffmpeg") or "",
                        "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg" }) do
     if c ~= "" and exists(c) then ff = c break end
   end
