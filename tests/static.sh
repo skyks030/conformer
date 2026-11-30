@@ -39,7 +39,7 @@ it "keine Tokens/Keys im Repo" bash -c "! grep -rnE 'gh[pousr]_[A-Za-z0-9]{20,}|
 it "keine TODO/FIXME in src/" bash -c "! grep -rInE 'TODO|FIXME|XXX' src/"
 it "keine .DS_Store im Quellbaum" bash -c "[[ -z \$(find src -name .DS_Store) ]]"
 it "kein os.exit im Plugin (würde Resolve-Skriptumgebung beenden)" bash -c "! grep -rn 'os.exit' src/"
-it "Netzwerkzugriffe (curl) nur im Updater" bash -c "[[ -z \$(grep -rlE 'curl -' src/ | grep -vE 'lib/updater.lua|bin/update.sh') ]]"
+it "Netzwerkzugriffe (curl) nur im Updater" bash -c "[[ -z \$(grep -rlE 'curl -' src/ | grep -vE 'lib/updater.lua|bin/update.sh|lib/conform/engine.lua') ]]"
 it "curl immer mit Timeout" bash -c "! grep -rnE 'curl -' src/ | grep -v -- '--max-time'"
 it "rm -rf nur mit Variablen in Anführungszeichen" bash -c "! grep -rnE 'rm -rf [^\"\$]*\\\$[A-Za-z]' src/ scripts/"
 it ".gitignore schließt dist/ aus" bash -c "grep -qx 'dist/' .gitignore"

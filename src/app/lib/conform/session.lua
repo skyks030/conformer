@@ -14,8 +14,27 @@ function M.new(ctx)
   self.Grabber   = imp("lib/conform/viewer")
   self.Sampler   = imp("lib/conform/sampler")
   self.Job       = imp("lib/conform/job")
-  self.ffmpeg, self.engine_bin = self.engine.find_tools(ctx.app, ctx.config.ffmpeg_path)
+  self.tools_dir = ctx.root .. "/tools"
+  self:find_tools()
   return self
+end
+
+-- Werkzeuge (erneut) suchen – z. B. nachdem ffmpeg installiert wurde
+function M:find_tools()
+  self.ffmpeg, self.engine_bin = self.engine.find_tools(self.ctx.app, self.ctx.config.ffmpeg_path, self.tools_dir)
+  return self.ffmpeg ~= nil
+end
+
+function M:ffmpeg_install_command() return self.engine.ffmpeg_install_command(self.tools_dir) end
+
+-- Führt einen Befehl sichtbar im Terminal aus (der Nutzer sieht Fortschritt und Rückfragen)
+function M:run_in_terminal(cmd)
+  local as = cmd:gsub("\\", "\\\\"):gsub('"', '\\"')
+  local script = 'tell application "Terminal" to activate\ntell application "Terminal" to do script "' .. as .. '"'
+  local f = io.popen("/usr/bin/osascript >/dev/null 2>&1", "w")
+  if not f then return false end
+  f:write(script); f:close()
+  return true
 end
 
 -- Liest die aktuelle Timeline. Liefert true, wenn sich Timeline/Projekt geändert haben.

@@ -10,14 +10,33 @@ M.q = q
 
 local function exists(p) local f = io.open(p, "r"); if f then f:close() return true end return false end
 
--- ffmpeg (für die Referenz) und die Engine finden
-function M.find_tools(app_dir, ffmpeg_override)
+-- ffmpeg (für die Referenz) und die Engine finden.
+-- tools_dir: ~/Library/Application Support/Conformer/tools (überlebt Plugin-Updates)
+function M.find_tools(app_dir, ffmpeg_override, tools_dir)
   local ff
-  for _, c in ipairs({ ffmpeg_override or "", app_dir .. "/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg" }) do
+  for _, c in ipairs({ ffmpeg_override or "", tools_dir and (tools_dir .. "/ffmpeg") or "", app_dir .. "/bin/ffmpeg",
+                       "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg" }) do
     if c ~= "" and exists(c) then ff = c break end
   end
   local eng = app_dir .. "/bin/" .. M.BINARY
   return ff, exists(eng) and eng or nil
+end
+
+-- Installationsbefehl für ffmpeg: über Homebrew, falls vorhanden – sonst statischer
+-- Build (ffmpeg.martin-riedl.de, aktuelles Release) passend zur Mac-Architektur nach tools_dir.
+M.FFMPEG_URL = "https://ffmpeg.martin-riedl.de/redirect/latest/macos/%s/release/ffmpeg.zip"
+
+function M.ffmpeg_install_command(tools_dir, arch)
+  for _, brew in ipairs({ "/opt/homebrew/bin/brew", "/usr/local/bin/brew" }) do
+    if exists(brew) then return brew .. " install ffmpeg", "brew" end
+  end
+  if not arch then
+    local p = io.popen("uname -m 2>/dev/null"); arch = p and p:read("*l") or "arm64"; if p then p:close() end
+  end
+  local url = string.format(M.FFMPEG_URL, arch == "x86_64" and "amd64" or "arm64")
+  local dq = '"' .. tools_dir .. '"'
+  return string.format('mkdir -p %s && cd %s && curl -fL --max-time 600 -o ffmpeg.zip "%s" && unzip -o ffmpeg.zip && rm ffmpeg.zip && chmod +x ffmpeg && ./ffmpeg -version | head -1',
+    dq, dq, url), "curl"
 end
 
 -- Analysegröße: 960 px breit, Seitenverhältnis der Referenz, gerade Werte

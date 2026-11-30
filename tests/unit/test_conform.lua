@@ -77,3 +77,32 @@ T.it("Schwelle eines Laufs aktualisieren", function()
 end)
 T.it("Timelines sind getrennt", function() T.eq(#Runs.list(util, rtmp, "tl-2"), 0) end)
 T.sh("rm -rf " .. T.q(rtmp))
+
+T.suite("ffmpeg-Installationsbefehl")
+T.it("ohne Homebrew: curl-Befehl für die richtige Architektur, Ziel mit Leerzeichen korrekt gequotet", function()
+  local real = io.open
+  io.open = function(p, m) if tostring(p):match("/brew$") then return nil end return real(p, m) end
+  local arm = E.ffmpeg_install_command("/Users/x/Library/Application Support/Conformer/tools", "arm64")
+  local intel = E.ffmpeg_install_command("/tmp/t", "x86_64")
+  io.open = real
+  T.match(arm, "macos/arm64/release/ffmpeg%.zip"); T.match(intel, "macos/amd64/release/ffmpeg%.zip")
+  T.match(arm, '^mkdir %-p "/Users/x/Library/Application Support/Conformer/tools"')
+  T.match(arm, "curl %-fL"); T.match(arm, "chmod %+x ffmpeg")
+end)
+T.it("mit Homebrew: brew install ffmpeg", function()
+  local real = io.open
+  io.open = function(p, m) if p == "/opt/homebrew/bin/brew" then return { close = function() end } end return real(p, m) end
+  local cmd, via = E.ffmpeg_install_command("/tmp/t", "arm64")
+  io.open = real
+  T.eq(cmd, "/opt/homebrew/bin/brew install ffmpeg"); T.eq(via, "brew")
+end)
+T.it("Fallback findet ffmpeg im Conformer-tools-Ordner", function()
+  local d = T.tmpdir("tools")
+  T.write(d .. "/ffmpeg", "x")
+  local real = io.open
+  io.open = function(p, m) if tostring(p):match("^/opt/homebrew") or tostring(p):match("^/usr/local") then return nil end return real(p, m) end
+  local ff = E.find_tools(d .. "/noapp", nil, d)
+  io.open = real
+  T.eq(ff, d .. "/ffmpeg")
+  T.sh("rm -rf " .. T.q(d))
+end)

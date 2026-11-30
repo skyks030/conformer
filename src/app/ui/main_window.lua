@@ -76,6 +76,17 @@ function M.run(ctx)
       ui:Label{ ID = "Info", Text = "…", WordWrap = true, Weight = 1 },
       ui:Button{ ID = "CheckUpdate", Text = "Nach Updates suchen", Weight = 0 },
     },
+    -- Nur sichtbar, wenn ffmpeg fehlt: fertiger Installationsbefehl
+    ui:VGroup{ ID = "FfBox", Weight = 0, Hidden = true,
+      ui:Label{ ID = "FfText", Text = "", WordWrap = true,
+                StyleSheet = "QLabel { background: #4a3a1e; color: #ffe9c4; padding: 6px; border-radius: 4px; }" },
+      ui:LineEdit{ ID = "FfCmd", ReadOnly = true, Weight = 0 },
+      ui:HGroup{ Weight = 0,
+        ui:Button{ ID = "FfRun", Text = "Im Terminal ausführen", Weight = 0 },
+        ui:Button{ ID = "FfCopy", Text = "Befehl kopieren", Weight = 0 },
+        ui:HGap(0, 1),
+      },
+    },
     ui:HGroup{ Weight = 0,
       ui:Button{ ID = "Check", Text = "Check Current Frame", Weight = 0 },
       ui:Label{ ID = "CheckResult", Text = "", Weight = 1 },
@@ -231,7 +242,22 @@ function M.run(ctx)
     select_run(state.runs[pick])
   end
 
+  local function update_ffmpeg_box()
+    if session.ffmpeg then
+      if not items.FfBox.Hidden then items.FfBox.Hidden = true; win:RecalcLayout() end
+      return
+    end
+    local cmd, via = session:ffmpeg_install_command()
+    items.FfText.Text = "<b>ffmpeg fehlt.</b> Conformer braucht es, um die Offline-Referenz zu lesen. " ..
+      (via == "brew" and "Installation über Homebrew:" or
+        "Homebrew ist nicht installiert – dieser Befehl lädt ein fertiges ffmpeg (aktuelles Release für deinen Mac) in den Conformer-Ordner:") ..
+      "<br>Nach der Installation erkennt Conformer ffmpeg automatisch."
+    items.FfCmd.Text = cmd
+    if items.FfBox.Hidden then items.FfBox.Hidden = false; win:RecalcLayout() end
+  end
+
   local function full_refresh()
+    update_ffmpeg_box()
     update_info()
     load_runs()
     local blocker = session:blocker()
@@ -244,6 +270,11 @@ function M.run(ctx)
 
   local function poll_resolve()
     if busy() then return end
+    -- Fehlt ffmpeg, regelmäßig nachsehen, ob es inzwischen installiert wurde
+    if not session.ffmpeg and state.ticks % 4 == 0 and session:find_tools() then
+      full_refresh()
+      set_status("ffmpeg gefunden: " .. session.ffmpeg)
+    end
     local ok, changed = pcall(session.refresh, session)
     if not ok then set_status("Fehler beim Lesen der Timeline: " .. tostring(changed)) return end
     if changed then full_refresh() end
@@ -399,6 +430,19 @@ function M.run(ctx)
   function win.On.Runs.CurrentIndexChanged()
     if state.building or busy() then return end
     select_run(state.runs[items.Runs.CurrentIndex + 1])
+  end
+
+  function win.On.FfRun.Clicked()
+    if session:run_in_terminal(items.FfCmd.Text) then
+      set_status("Installation läuft im Terminal. Conformer erkennt ffmpeg danach automatisch.")
+    else
+      set_status("Terminal konnte nicht geöffnet werden – bitte den Befehl kopieren und im Terminal einfügen.")
+    end
+  end
+  function win.On.FfCopy.Clicked()
+    local f = io.popen("/usr/bin/pbcopy", "w")
+    if f then f:write(items.FfCmd.Text); f:close() end
+    set_status("Befehl kopiert – im Terminal einfügen (⌘V) und Enter drücken.")
   end
 
   function win.On.CheckUpdate.Clicked()
