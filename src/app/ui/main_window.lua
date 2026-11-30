@@ -89,7 +89,7 @@ function M.run(ctx)
     },
     ui:HGroup{ Weight = 0,
       ui:Button{ ID = "Check", Text = "Check Current Frame", Weight = 0 },
-      ui:Label{ ID = "CheckResult", Text = "", Weight = 1 },
+      ui:Label{ ID = "CheckResult", Text = "", Weight = 1, WordWrap = true },
     },
     ui:HGroup{ Weight = 0,
       ui:Label{ Text = "Markieren unter", Weight = 0 },
@@ -113,10 +113,10 @@ function M.run(ctx)
       ui:Label{ Text = "Lauf:", Weight = 0 },
       ui:ComboBox{ ID = "Runs", Weight = 1 },
     },
-    ui:Tree{ ID = "Results", Weight = 1, RootIsDecorated = false, AlternatingRowColors = true,
+    ui:Tree{ ID = "Results", Weight = 1, MinimumSize = { 0, 70 }, RootIsDecorated = false, AlternatingRowColors = true,
              SelectionMode = "SingleSelection", Events = { ItemClicked = true, ItemDoubleClicked = true } },
     ui:HGroup{ Weight = 0,
-      ui:Label{ ID = "ResultInfo", Text = "", Weight = 1 },
+      ui:Label{ ID = "ResultInfo", Text = "", Weight = 1, WordWrap = true },
       ui:Button{ ID = "Markers", Text = "Als Marker setzen", Weight = 0, Enabled = false },
       ui:Button{ ID = "ClearMarkers", Text = "Marker entfernen", Weight = 0, Enabled = false,
                  ToolTip = "Entfernt nur die Marker des angezeigten Laufs" },
@@ -144,6 +144,41 @@ function M.run(ctx)
                   runs = {}, run = nil, run_meta = nil, building = false, manual_update = false }
 
   local function set_status(s) items.Status.Text = s end
+
+  -- Umbrechende Textfelder: Das UIManager-Layout berechnet ihre Höhe bei Zeilenumbruch
+  -- nicht neu (Text wird abgeschnitten). Deshalb Höhe hier aus Textlänge und Breite
+  -- bestimmen; die Ergebnistabelle (Weight 1) nimmt den restlichen Platz ein.
+  local WRAP = { Info = 0, UpdateText = 12, FfText = 12, CheckResult = 0, BarInfo = 0, ResultInfo = 0, Status = 0 }
+  local CHAR_W, LINE_H = 7, 17          -- bewusst großzügig: lieber etwas Luft als abgeschnitten
+  local fitted = {}
+  local function plain(t)
+    return (tostring(t or ""):gsub("<br%s*/?>", "\n"):gsub("<[^>]*>", ""):gsub("&%a+;", "x"))
+  end
+  local function fit_labels()
+    local changed = false
+    local win_w = (win:Size() or {})[1] or 500
+    for id, pad in pairs(WRAP) do
+      local el = items[id]
+      local w = (el:Size() or {})[1] or 0
+      if w < 40 then w = win_w - 40 end
+      local text = el.Text or ""
+      local key = text .. "|" .. w
+      if fitted[id] ~= key then
+        fitted[id] = key
+        local per = math.max(10, math.floor((w - pad) / CHAR_W))
+        local lines = 0
+        for seg in (plain(text) .. "\n"):gmatch("([^\n]*)\n") do
+          local chars = select(2, seg:gsub("[^\128-\191]", ""))     -- Zeichen statt Bytes (UTF-8)
+          lines = lines + math.max(1, math.ceil(chars / per))
+        end
+        local h = lines * LINE_H + pad + 2
+        el.MinimumSize = { 0, h }
+        el.MaximumSize = { 16777215, h }
+        changed = true
+      end
+    end
+    if changed then win:RecalcLayout() end
+  end
   local function busy() return state.job ~= nil or state.check ~= nil end
   local function set_bar(frac, text) items.Bar.StyleSheet = bar_style(frac); items.Bar.Text = text end
 
@@ -514,6 +549,7 @@ function M.run(ctx)
   end
 
   win.On[WIN_ID].Close = function() close("quit") end
+  win.On[WIN_ID].Resize = function() fit_labels() end
 
   ---------------------------------------------------------------- Timer
   -- Während eines Laufs: Timer anhalten, kurzen Schritt ausführen, neu starten. So bleibt
@@ -533,6 +569,7 @@ function M.run(ctx)
 
   tick = function()
     state.ticks = state.ticks + 1
+    if not busy() or state.ticks % 10 == 0 then fit_labels() end
     if state.check then
       local ok, err = pcall(tick_check)
       if not ok then state.check = nil; set_status("Fehler: " .. tostring(err)); update_controls() end

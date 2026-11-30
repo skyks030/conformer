@@ -2,10 +2,13 @@
 
 Alle nennenswerten Änderungen an Conformer. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
 
-## [Unreleased]
+## [0.2.1] - 2026-11-30
 
 ### Neu
 - Fehlt ffmpeg, zeigt das Fenster einen fertigen Installationsbefehl (Homebrew, sonst statischer Build passend zur Mac-Architektur nach `~/Library/Application Support/Conformer/tools/`) mit „Im Terminal ausführen“ und „Befehl kopieren“. Nach der Installation wird ffmpeg automatisch erkannt.
+
+### Behoben
+- Mehrzeilige Hinweise und lange Timeline-/Referenznamen wurden abgeschnitten. Textfelder passen ihre Höhe jetzt an; die Ergebnistabelle nimmt den restlichen Platz ein, die Fenstergröße bleibt wie eingestellt.
 
 ## [0.2.0] - 2026-11-30
 
