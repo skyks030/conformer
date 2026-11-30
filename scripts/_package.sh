@@ -7,10 +7,16 @@ PSRC="${1:-$SRC}"
 OUT="${2:-$DIST}"
 PVERSION="$(tr -d '[:space:]' < "$PSRC/app/VERSION")"
 
-# GPU-Engine muss im Paket liegen
-[[ -x "$PSRC/app/bin/conformer-engine" ]] || "$REPO/scripts/build-engine.sh" >&2
-# Mitgeliefertes ffmpeg (LGPL, aus dem Quellcode gebaut)
-[[ -x "$PSRC/app/bin/ffmpeg" ]] || "$REPO/scripts/build-ffmpeg.sh" >&2
+# GPU-Engine und mitgeliefertes ffmpeg (LGPL) müssen als Universal Binary
+# (Apple Silicon + Intel) im Paket liegen – fehlende/veraltete werden neu gebaut.
+if [[ "$PSRC" == "$SRC" ]]; then
+  "$REPO/scripts/build-engine.sh" --if-missing >&2
+  "$REPO/scripts/build-ffmpeg.sh" --if-missing >&2
+fi
+for b in conformer-engine ffmpeg; do
+  lipo "$PSRC/app/bin/$b" -verify_arch arm64 x86_64 2>/dev/null \
+    || { c_warn "$b ist kein Universal Binary (arm64 + x86_64) – make engine / make ffmpeg"; exit 1; }
+done
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT

@@ -2,6 +2,11 @@
 
 Alle nennenswerten Änderungen an Conformer. Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen nach [SemVer](https://semver.org/lang/de/).
 
+## [0.2.3] - 2026-11-30
+
+### Neu
+- **Läuft auf Intel-Macs** (z. B. Mac Pro 2019, macOS 12+): GPU-Engine und mitgeliefertes ffmpeg sind jetzt Universal Binaries (Apple Silicon + Intel). Der Intel-Teil von ffmpeg nutzt x86-SIMD (AVX2) für schnelles Software-Dekodieren, VideoToolbox bleibt aktiv.
+
 ## [0.2.2] - 2026-11-30
 
 ### Neu

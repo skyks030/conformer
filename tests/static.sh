@@ -68,4 +68,20 @@ for t in dev install reinstall restart uninstall build test logs release; do
   it "Makefile-Ziel '$t'" bash -c "grep -qE '^$t:' Makefile"
 done
 
+suite "Native Binaries (Apple Silicon + Intel, macOS 12+)"
+minos_ok() {  # alle Architekturen eines Binaries brauchen höchstens macOS 12
+  local v
+  for v in $(otool -l "$1" | awk '/minos/ {print $2}'); do
+    [[ "$(printf '%s\n12.0\n' "$v" | sort -t. -k1,1n -k2,2n | head -1)" == "$v" ]] || return 1
+  done
+}
+for b in src/app/bin/conformer-engine src/app/bin/ffmpeg; do
+  if [[ -x "$b" ]]; then
+    it "Universal Binary (arm64 + x86_64): $b" lipo "$b" -verify_arch arm64 x86_64
+    it "Mindest-macOS ≤ 12: $b" minos_ok "$b"
+  else
+    skip "Universal Binary: $b" "nicht gebaut (make engine / make ffmpeg)"
+  fi
+done
+
 report
